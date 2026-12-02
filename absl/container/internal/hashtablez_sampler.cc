@@ -61,7 +61,7 @@ void TriggerHashtablezConfigListener() {
   if (listener != nullptr) listener();
 }
 
-// Sampled SOO tables allocate a `NextCapacity(soo_capacity)` (3-slot) backing
+// Sampled SOO tables allocate a `2 * soo_capacity + 1` (3-slot) backing
 // array on the heap to store `HashtablezInfoHandle`, while reporting
 // `capacity == soo_capacity` until grown or reserved past `soo_capacity`.
 constexpr size_t SampledSooAllocatedCapacity(size_t soo_capacity) {
