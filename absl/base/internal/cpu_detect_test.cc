@@ -571,6 +571,39 @@ TEST(CpuDetectTest, DecodeRiscvLinuxHwprobeBits) {
   EXPECT_TRUE(zvbc);
   EXPECT_TRUE(zvkned);
 
+  // Single-bit checks ensure each hwprobe bit maps to the expected flag.
+  cpu_detect_internal::DecodeRiscvLinuxHwprobe(kZbc, &v, &zbc, &zbkc, &zvbc,
+                                               &zvkned);
+  EXPECT_FALSE(v);
+  EXPECT_TRUE(zbc);
+  EXPECT_FALSE(zbkc);
+  EXPECT_FALSE(zvbc);
+  EXPECT_FALSE(zvkned);
+
+  cpu_detect_internal::DecodeRiscvLinuxHwprobe(kZbkc, &v, &zbc, &zbkc, &zvbc,
+                                               &zvkned);
+  EXPECT_FALSE(v);
+  EXPECT_FALSE(zbc);
+  EXPECT_TRUE(zbkc);
+  EXPECT_FALSE(zvbc);
+  EXPECT_FALSE(zvkned);
+
+  cpu_detect_internal::DecodeRiscvLinuxHwprobe(kImaV | kZvbc, &v, &zbc, &zbkc,
+                                               &zvbc, &zvkned);
+  EXPECT_TRUE(v);
+  EXPECT_FALSE(zbc);
+  EXPECT_FALSE(zbkc);
+  EXPECT_TRUE(zvbc);
+  EXPECT_FALSE(zvkned);
+
+  cpu_detect_internal::DecodeRiscvLinuxHwprobe(kImaV | kZvkned, &v, &zbc, &zbkc,
+                                               &zvbc, &zvkned);
+  EXPECT_TRUE(v);
+  EXPECT_FALSE(zbc);
+  EXPECT_FALSE(zbkc);
+  EXPECT_FALSE(zvbc);
+  EXPECT_TRUE(zvkned);
+
   // Zero mask clears all flags.
   cpu_detect_internal::DecodeRiscvLinuxHwprobe(0, &v, &zbc, &zbkc, &zvbc,
                                                &zvkned);

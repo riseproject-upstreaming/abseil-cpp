@@ -15,6 +15,7 @@
 #
 
 load("@bazel_skylib//lib:selects.bzl", "selects")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
@@ -103,11 +104,22 @@ selects.config_setting_group(
     ],
 )
 
+bool_flag(
+    name = "enable_riscv64_zvkned",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "riscv64_zvkned_enabled",
+    flag_values = {":enable_riscv64_zvkned": "True"},
+)
+
 selects.config_setting_group(
     name = "gcc_compatible-riscv64",
     match_all = [
         ":gcc_compatible",
         "@platforms//cpu:riscv64",
+        ":riscv64_zvkned_enabled",
     ],
 )
 

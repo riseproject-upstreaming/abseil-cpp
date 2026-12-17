@@ -128,6 +128,7 @@ set(ABSL_INTERNAL_DLL_FILES
   "crc/internal/crc_memcpy_x86_arm_combined.cc"
   "crc/internal/crc_non_temporal_memcpy.cc"
   "crc/internal/crc_riscv.cc"
+  "crc/internal/crc_riscv_internal.h"
   "crc/internal/crc_riscv_zbc.cc"
   "crc/internal/crc_riscv_zvbc.cc"
   "crc/internal/crc_x86_arm_combined.cc"
@@ -661,31 +662,17 @@ function(absl_make_dll)
     )
     unset(_randen_hwaes_copts)
   endif()
-  if (NOT ABSL_INTERNAL_MAKE_DLL_TEST AND
-      CMAKE_SYSTEM_PROCESSOR MATCHES "^(riscv64|RISCV64)$" AND
-      CMAKE_SIZEOF_VOID_P STREQUAL "8")
-    check_cxx_compiler_flag("-march=rv64gc_zbc" ABSL_INTERNAL_HAVE_MARCH_RV64GC_ZBC)
-    if (ABSL_INTERNAL_HAVE_MARCH_RV64GC_ZBC)
-      set_property(
-        SOURCE "crc/internal/crc_riscv_zbc.cc"
-        APPEND_STRING PROPERTY COMPILE_FLAGS " -march=rv64gc_zbc"
-      )
-    else()
-      check_cxx_compiler_flag("-march=rv64gc_zbkc" ABSL_INTERNAL_HAVE_MARCH_RV64GC_ZBKC)
-      if (ABSL_INTERNAL_HAVE_MARCH_RV64GC_ZBKC)
-        set_property(
-          SOURCE "crc/internal/crc_riscv_zbc.cc"
-          APPEND_STRING PROPERTY COMPILE_FLAGS " -march=rv64gc_zbkc"
-        )
-      endif()
-    endif()
-    check_cxx_compiler_flag("-march=rv64gcv_zvbc" ABSL_INTERNAL_HAVE_MARCH_RV64GCV_ZVBC)
-    if (ABSL_INTERNAL_HAVE_MARCH_RV64GCV_ZVBC)
-      set_property(
-        SOURCE "crc/internal/crc_riscv_zvbc.cc"
-        APPEND_STRING PROPERTY COMPILE_FLAGS " -march=rv64gcv_zvbc"
-      )
-    endif()
+  if (NOT ABSL_INTERNAL_MAKE_DLL_TEST AND ABSL_CRC_RISCV_ZBC_COPTS)
+    set_property(
+      SOURCE "crc/internal/crc_riscv_zbc.cc"
+      APPEND PROPERTY COMPILE_OPTIONS ${ABSL_CRC_RISCV_ZBC_COPTS}
+    )
+  endif()
+  if (NOT ABSL_INTERNAL_MAKE_DLL_TEST AND ABSL_CRC_RISCV_ZVBC_COPTS)
+    set_property(
+      SOURCE "crc/internal/crc_riscv_zvbc.cc"
+      APPEND PROPERTY COMPILE_OPTIONS ${ABSL_CRC_RISCV_ZVBC_COPTS}
+    )
   endif()
   target_link_libraries(
     ${_dll}

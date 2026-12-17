@@ -23,16 +23,11 @@
 #include "absl/base/config.h"
 #include "absl/base/internal/cpu_detect.h"
 #include "absl/crc/internal/crc_internal.h"
+#include "absl/crc/internal/crc_riscv_internal.h"
 
 namespace absl {
 ABSL_NAMESPACE_BEGIN
 namespace crc_internal {
-
-bool HasCrc32cRiscvZvbcKernel();
-uint32_t Crc32cFoldRiscvZvbc(uint32_t crc, const unsigned char* buf,
-                             size_t len);
-bool HasCrc32cRiscvZbcKernel();
-uint32_t Crc32cFoldRiscvZbc(uint32_t crc, const unsigned char* buf, size_t len);
 
 #if defined(__riscv) && (__riscv_xlen == 64)
 

@@ -17,6 +17,8 @@
 // applies only to this file and never leaks Zbc instructions into baseline
 // code. Based on https://github.com/abseil/abseil-cpp/pull/1986.
 
+#include "absl/crc/internal/crc_riscv_internal.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -26,9 +28,6 @@
 namespace absl {
 ABSL_NAMESPACE_BEGIN
 namespace crc_internal {
-
-bool HasCrc32cRiscvZbcKernel();
-uint32_t Crc32cFoldRiscvZbc(uint32_t crc, const unsigned char* buf, size_t len);
 
 #if defined(__riscv) && (__riscv_xlen == 64) && \
     (defined(__riscv_zbc) || defined(__riscv_zbkc))

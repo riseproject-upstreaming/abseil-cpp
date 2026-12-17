@@ -18,6 +18,8 @@
 // builds. Uses 4-stream (64-byte) deinterleaved folding at e64,m2,vl=4 which
 // works for any VLEN >= 128 without vector shuffles.
 
+#include "absl/crc/internal/crc_riscv_internal.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -33,10 +35,6 @@
 namespace absl {
 ABSL_NAMESPACE_BEGIN
 namespace crc_internal {
-
-bool HasCrc32cRiscvZvbcKernel();
-uint32_t Crc32cFoldRiscvZvbc(uint32_t crc, const unsigned char* buf,
-                             size_t len);
 
 #if defined(ABSL_INTERNAL_HAVE_CRC_RISCV_ZVBC)
 

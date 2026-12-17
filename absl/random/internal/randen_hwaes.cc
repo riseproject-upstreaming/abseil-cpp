@@ -342,8 +342,10 @@ ABSL_TARGET_CRYPTO inline Vector128 Vector128Xor(Vector128 a,
 // implemented.
 //
 // REQUIRES: using Vector128 = ...
+// REQUIRES: constexpr size_t kVector128Bytes = ...
 // REQUIRES: Vector128 Vector128Load(void*) {...}
 // REQUIRES: void Vector128Store(Vector128, void*) {...}
+// REQUIRES: Vector128 Vector128Xor(Vector128, Vector128) {...}
 // REQUIRES: Vector128 AesRound(Vector128, Vector128) {...}
 // REQUIRES: void SwapEndian(uint64_t*) {...}
 //
@@ -507,31 +509,40 @@ ABSL_TARGET_CRYPTO void RandenHwAes::Absorb(const void* seed_void,
       reinterpret_cast<const absl::uint128 * ABSL_RANDOM_INTERNAL_RESTRICT>(
           seed_void);
 
-  Vector128 b1 = Vector128Xor(Vector128Load(state + 1), Vector128Load(seed + 0));
+  Vector128 b1 =
+      Vector128Xor(Vector128Load(state + 1), Vector128Load(seed + 0));
   Vector128Store(b1, state + 1);
 
-  Vector128 b2 = Vector128Xor(Vector128Load(state + 2), Vector128Load(seed + 1));
+  Vector128 b2 =
+      Vector128Xor(Vector128Load(state + 2), Vector128Load(seed + 1));
   Vector128Store(b2, state + 2);
 
-  Vector128 b3 = Vector128Xor(Vector128Load(state + 3), Vector128Load(seed + 2));
+  Vector128 b3 =
+      Vector128Xor(Vector128Load(state + 3), Vector128Load(seed + 2));
   Vector128Store(b3, state + 3);
 
-  Vector128 b4 = Vector128Xor(Vector128Load(state + 4), Vector128Load(seed + 3));
+  Vector128 b4 =
+      Vector128Xor(Vector128Load(state + 4), Vector128Load(seed + 3));
   Vector128Store(b4, state + 4);
 
-  Vector128 b5 = Vector128Xor(Vector128Load(state + 5), Vector128Load(seed + 4));
+  Vector128 b5 =
+      Vector128Xor(Vector128Load(state + 5), Vector128Load(seed + 4));
   Vector128Store(b5, state + 5);
 
-  Vector128 b6 = Vector128Xor(Vector128Load(state + 6), Vector128Load(seed + 5));
+  Vector128 b6 =
+      Vector128Xor(Vector128Load(state + 6), Vector128Load(seed + 5));
   Vector128Store(b6, state + 6);
 
-  Vector128 b7 = Vector128Xor(Vector128Load(state + 7), Vector128Load(seed + 6));
+  Vector128 b7 =
+      Vector128Xor(Vector128Load(state + 7), Vector128Load(seed + 6));
   Vector128Store(b7, state + 7);
 
-  Vector128 b8 = Vector128Xor(Vector128Load(state + 8), Vector128Load(seed + 7));
+  Vector128 b8 =
+      Vector128Xor(Vector128Load(state + 8), Vector128Load(seed + 7));
   Vector128Store(b8, state + 8);
 
-  Vector128 b9 = Vector128Xor(Vector128Load(state + 9), Vector128Load(seed + 8));
+  Vector128 b9 =
+      Vector128Xor(Vector128Load(state + 9), Vector128Load(seed + 8));
   Vector128Store(b9, state + 9);
 
   Vector128 b10 =

@@ -92,6 +92,40 @@ TEST(CRC32C, Extend) {
       absl::crc32c_t{0xD2F65090});  // CRC32C of "Hello WorldExtension String"
 }
 
+TEST(CRC32C, ExtendUnalignedAndMultiBlockMatchesReference) {
+  constexpr size_t kMaxLen = 512;
+  constexpr size_t kMaxAlign = 16;
+  alignas(kMaxAlign) std::array<char, kMaxLen + kMaxAlign> buffer;
+  for (size_t i = 0; i < buffer.size(); ++i) {
+    buffer[i] = static_cast<char>((i * 131 + 17) & 0xff);
+  }
+
+  constexpr absl::crc32c_t kInitialCrcs[] = {
+      absl::crc32c_t{0},
+      absl::crc32c_t{0xc99465aa},
+  };
+  for (const absl::crc32c_t initial_crc : kInitialCrcs) {
+    SCOPED_TRACE(initial_crc);
+    for (size_t align = 0; align < kMaxAlign; ++align) {
+      SCOPED_TRACE(align);
+      const char* data = buffer.data() + align;
+      absl::crc32c_t expected = initial_crc;
+      for (size_t len = 1; len <= kMaxLen; ++len) {
+        // Extending one byte at a time always executes the portable
+        // CRC32::Extend reference path.
+        expected =
+            absl::ExtendCrc32c(expected, absl::string_view(data + len - 1, 1));
+        const absl::string_view slice(data, len);
+        EXPECT_EQ(absl::ExtendCrc32c(initial_crc, slice), expected)
+            << "len=" << len;
+        if (initial_crc == absl::crc32c_t{0}) {
+          EXPECT_EQ(absl::ComputeCrc32c(slice), expected) << "len=" << len;
+        }
+      }
+    }
+  }
+}
+
 TEST(CRC32C, ExtendByZeroes) {
   std::string base = "hello world";
   absl::crc32c_t base_crc = absl::crc32c_t{0xc99465aa};

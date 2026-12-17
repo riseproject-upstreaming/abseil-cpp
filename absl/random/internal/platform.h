@@ -135,8 +135,10 @@
 
 #elif defined(ABSL_ARCH_RISCV)
 
-// Rely on 64-bit RISC-V Vector (V) + Vector AES (Zvkned) extensions.
-#if (__riscv_xlen == 64) && defined(__riscv_v) && defined(__riscv_zvkned)
+// Rely on 64-bit little-endian RISC-V Vector (V) + Vector AES (Zvkned)
+// extensions.
+#if (__riscv_xlen == 64) && defined(__riscv_v) && defined(__riscv_zvkned) && \
+    defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
 #undef ABSL_HAVE_ACCELERATED_AES
 #define ABSL_HAVE_ACCELERATED_AES 1
 #endif
@@ -173,8 +175,10 @@
 // (This captures a lot of Android configurations.)
 #undef ABSL_RANDOM_INTERNAL_AES_DISPATCH
 #define ABSL_RANDOM_INTERNAL_AES_DISPATCH 1
-#elif defined(__linux__) && defined(ABSL_ARCH_RISCV) && (__riscv_xlen == 64)
-// Or when running linux 64-bit RISC-V.
+#elif defined(__linux__) && defined(ABSL_ARCH_RISCV) &&                  \
+    (__riscv_xlen == 64) && defined(__BYTE_ORDER__) &&                   \
+    (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+// Or when running linux 64-bit little-endian RISC-V.
 #undef ABSL_RANDOM_INTERNAL_AES_DISPATCH
 #define ABSL_RANDOM_INTERNAL_AES_DISPATCH 1
 #endif

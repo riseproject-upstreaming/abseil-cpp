@@ -12,8 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-include(CheckCXXCompilerFlag)
-
 # Internal-only target, do not depend on directly.
 absl_cc_library(
   NAME
@@ -25,6 +23,7 @@ absl_cc_library(
     "internal/crc.cc"
     "internal/crc_internal.h"
     "internal/crc_riscv.cc"
+    "internal/crc_riscv_internal.h"
     "internal/crc_riscv_zbc.cc"
     "internal/crc_riscv_zvbc.cc"
     "internal/crc_x86_arm_combined.cc"
@@ -41,28 +40,16 @@ absl_cc_library(
     absl::raw_logging_internal
 )
 
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(riscv64|RISCV64)$" AND
-   CMAKE_SIZEOF_VOID_P STREQUAL "8")
-  check_cxx_compiler_flag("-march=rv64gc_zbc" ABSL_INTERNAL_HAVE_MARCH_RV64GC_ZBC)
-  if(ABSL_INTERNAL_HAVE_MARCH_RV64GC_ZBC)
-    set_property(SOURCE "internal/crc_riscv_zbc.cc" APPEND PROPERTY
-      COMPILE_OPTIONS "-march=rv64gc_zbc"
-    )
-  else()
-    check_cxx_compiler_flag("-march=rv64gc_zbkc" ABSL_INTERNAL_HAVE_MARCH_RV64GC_ZBKC)
-    if(ABSL_INTERNAL_HAVE_MARCH_RV64GC_ZBKC)
-      set_property(SOURCE "internal/crc_riscv_zbc.cc" APPEND PROPERTY
-        COMPILE_OPTIONS "-march=rv64gc_zbkc"
-      )
-    endif()
-  endif()
+if(ABSL_CRC_RISCV_ZBC_COPTS)
+  set_property(SOURCE "internal/crc_riscv_zbc.cc" APPEND PROPERTY
+    COMPILE_OPTIONS ${ABSL_CRC_RISCV_ZBC_COPTS}
+  )
+endif()
 
-  check_cxx_compiler_flag("-march=rv64gcv_zvbc" ABSL_INTERNAL_HAVE_MARCH_RV64GCV_ZVBC)
-  if(ABSL_INTERNAL_HAVE_MARCH_RV64GCV_ZVBC)
-    set_property(SOURCE "internal/crc_riscv_zvbc.cc" APPEND PROPERTY
-      COMPILE_OPTIONS "-march=rv64gcv_zvbc"
-    )
-  endif()
+if(ABSL_CRC_RISCV_ZVBC_COPTS)
+  set_property(SOURCE "internal/crc_riscv_zvbc.cc" APPEND PROPERTY
+    COMPILE_OPTIONS ${ABSL_CRC_RISCV_ZVBC_COPTS}
+  )
 endif()
 
 absl_cc_library(

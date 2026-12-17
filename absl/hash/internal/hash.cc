@@ -274,8 +274,9 @@ inline Vector128 Sub128(Vector128 a, Vector128 b) {
       __riscv_vreinterpret_v_u32m1_u64m1(b), 2));
 }
 
-// Like x86 AESENC/AESDEC, RISC-V vaesem.vv/vaesdm.vv XOR the round key after
-// the round transformation.
+// RISC-V vaesem.vv XORs the round key after MixColumns (matching x86 AESENC),
+// while vaesdm.vv XORs the round key before InvMixColumns (standard inverse
+// cipher, unlike x86 AESDEC).
 
 inline Vector128 Encrypt128(Vector128 data, Vector128 key) {
   __asm__(
@@ -374,6 +375,8 @@ ABSL_ATTRIBUTE_ALWAYS_INLINE inline uint64_t Hash64BitLen33To64(
 
 struct AesState64Bytes {
 #if defined(ABSL_AES_INTERNAL_HAVE_RISCV_SIMD)
+  // RVV sizeless types (vuint32m1_t) cannot be struct members, so bind
+  // references to local variables in Hash64BitLenGt64.
   Vector128& s0;
   Vector128& s1;
   Vector128& s2;
