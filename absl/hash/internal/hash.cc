@@ -49,6 +49,15 @@
 #define ABSL_AES_INTERNAL_HAVE_ARM_SIMD
 #endif  // ABSL_INTERNAL_HAVE_ARM_NEON
 
+#ifdef ABSL_AES_INTERNAL_HAVE_RISCV_SIMD
+#error ABSL_AES_INTERNAL_HAVE_RISCV_SIMD cannot be directly set
+#elif defined(ABSL_HAVE_INTRINSIC_INT128) && defined(__riscv) && \
+    (__riscv_xlen == 64) && defined(__riscv_v) &&                \
+    defined(__riscv_zvkned) && defined(ABSL_IS_LITTLE_ENDIAN)
+#include <riscv_vector.h>
+#define ABSL_AES_INTERNAL_HAVE_RISCV_SIMD
+#endif  // ABSL_AES_INTERNAL_HAVE_RISCV_SIMD
+
 #ifdef ABSL_HASH_INTERNAL_DISABLE_LOOP_UNROLL
 #error ABSL_HASH_INTERNAL_DISABLE_LOOP_UNROLL cannot be directly set
 #elif defined(__clang__)
@@ -103,7 +112,8 @@ Hash64ByteBlocks(const uint8_t* ptr, size_t len, State& state) {
 }
 
 #if defined(ABSL_AES_INTERNAL_HAVE_X86_SIMD) || \
-    defined(ABSL_AES_INTERNAL_HAVE_ARM_SIMD)
+    defined(ABSL_AES_INTERNAL_HAVE_ARM_SIMD) || \
+    defined(ABSL_AES_INTERNAL_HAVE_RISCV_SIMD)
 
 #if defined(ABSL_AES_INTERNAL_HAVE_X86_SIMD)
 using Vector128 = __m128i;
@@ -174,7 +184,7 @@ inline uint64_t Mix4x16Vectors(Vector128 a, Vector128 b, Vector128 c,
   return x64 ^ y64;
 }
 
-#else  // ABSL_AES_INTERNAL_HAVE_ARM_SIMD
+#elif defined(ABSL_AES_INTERNAL_HAVE_ARM_SIMD)
 
 using Vector128 = uint8x16_t;
 
@@ -239,6 +249,88 @@ uint64_t Mix4x16Vectors(Vector128 a, Vector128 b, Vector128 c, Vector128 d) {
   return x64 ^ y64;
 }
 
+#else  // ABSL_AES_INTERNAL_HAVE_RISCV_SIMD
+
+using Vector128 = vuint32m1_t;
+
+inline Vector128 Load128(const uint8_t* ptr) {
+  return __riscv_vreinterpret_v_u8m1_u32m1(__riscv_vle8_v_u8m1(ptr, 16));
+}
+
+inline Vector128 Set128(uint64_t a, uint64_t b) {
+  const uint64_t lanes[2] = {b, a};
+  return __riscv_vreinterpret_v_u64m1_u32m1(__riscv_vle64_v_u64m1(lanes, 2));
+}
+
+inline Vector128 Add128(Vector128 a, Vector128 b) {
+  return __riscv_vreinterpret_v_u64m1_u32m1(__riscv_vadd_vv_u64m1(
+      __riscv_vreinterpret_v_u32m1_u64m1(a),
+      __riscv_vreinterpret_v_u32m1_u64m1(b), 2));
+}
+
+inline Vector128 Sub128(Vector128 a, Vector128 b) {
+  return __riscv_vreinterpret_v_u64m1_u32m1(__riscv_vsub_vv_u64m1(
+      __riscv_vreinterpret_v_u32m1_u64m1(a),
+      __riscv_vreinterpret_v_u32m1_u64m1(b), 2));
+}
+
+// Like x86 AESENC/AESDEC, RISC-V vaesem.vv/vaesdm.vv XOR the round key after
+// the round transformation.
+
+inline Vector128 Encrypt128(Vector128 data, Vector128 key) {
+  __asm__(
+      "vsetivli zero, 4, e32, m1, ta, ma\n\t"
+      "vaesem.vv %0, %1"
+      : "+vr"(data)
+      : "vr"(key)
+      : "vl", "vtype");
+  return data;
+}
+
+inline Vector128 Decrypt128(Vector128 data, Vector128 key) {
+  __asm__(
+      "vsetivli zero, 4, e32, m1, ta, ma\n\t"
+      "vaesdm.vv %0, %1"
+      : "+vr"(data)
+      : "vr"(key)
+      : "vl", "vtype");
+  return data;
+}
+
+inline Vector128 MixA(Vector128 a, Vector128 state) {
+  return Decrypt128(Add128(state, a), state);
+}
+
+inline Vector128 MixB(Vector128 b, Vector128 state) {
+  return Decrypt128(Sub128(state, b), state);
+}
+
+inline Vector128 MixC(Vector128 c, Vector128 state) {
+  return Encrypt128(Add128(state, c), state);
+}
+
+inline Vector128 MixD(Vector128 d, Vector128 state) {
+  return Encrypt128(Sub128(state, d), state);
+}
+
+inline uint64_t ExtractLow64(Vector128 v) {
+  return __riscv_vmv_x_s_u64m1_u64(__riscv_vreinterpret_v_u32m1_u64m1(v));
+}
+
+inline uint64_t ExtractHigh64(Vector128 v) {
+  vuint64m1_t v64 = __riscv_vreinterpret_v_u32m1_u64m1(v);
+  return __riscv_vmv_x_s_u64m1_u64(__riscv_vslidedown_vx_u64m1(v64, 1, 2));
+}
+
+inline uint64_t Mix4x16Vectors(Vector128 a, Vector128 b, Vector128 c,
+                               Vector128 d) {
+  Vector128 res128 =
+      Add128(Encrypt128(Add128(a, c), d), Decrypt128(Sub128(b, d), a));
+  uint64_t x64 = ExtractLow64(res128);
+  uint64_t y64 = ExtractHigh64(res128);
+  return x64 ^ y64;
+}
+
 #endif  // ABSL_AES_INTERNAL_HAVE_X86_SIMD
 
 // Mixing two 128-bit vectors at a time with corresponding states.
@@ -246,16 +338,18 @@ uint64_t Mix4x16Vectors(Vector128 a, Vector128 b, Vector128 c, Vector128 d) {
 // due to trivial byte rotation.
 // We combine state and data with _mm_add_epi64/_mm_sub_epi64 before applying
 // AES encryption to make the hash function dependent on the order of blocks.
-ABSL_ATTRIBUTE_ALWAYS_INLINE void MixAB(const uint8_t* p, Vector128& state0,
-                                        Vector128& state1) {
+ABSL_ATTRIBUTE_ALWAYS_INLINE inline void MixAB(const uint8_t* p,
+                                               Vector128& state0,
+                                               Vector128& state1) {
   Vector128 a = Load128(p);
   Vector128 b = Load128(p + 16);
   state0 = MixA(a, state0);
   state1 = MixB(b, state1);
 }
 
-ABSL_ATTRIBUTE_ALWAYS_INLINE void MixCD(const uint8_t* p, Vector128& state2,
-                                        Vector128& state3) {
+ABSL_ATTRIBUTE_ALWAYS_INLINE inline void MixCD(const uint8_t* p,
+                                               Vector128& state2,
+                                               Vector128& state3) {
   Vector128 c = Load128(p);
   Vector128 d = Load128(p + 16);
   state2 = MixC(c, state2);
@@ -279,10 +373,17 @@ ABSL_ATTRIBUTE_ALWAYS_INLINE inline uint64_t Hash64BitLen33To64(
 }
 
 struct AesState64Bytes {
+#if defined(ABSL_AES_INTERNAL_HAVE_RISCV_SIMD)
+  Vector128& s0;
+  Vector128& s1;
+  Vector128& s2;
+  Vector128& s3;
+#else
   Vector128 s0;
   Vector128 s1;
   Vector128 s2;
   Vector128 s3;
+#endif
 
   ABSL_ATTRIBUTE_ALWAYS_INLINE void Mix64Bytes(const uint8_t* p) {
     MixAB(p, s0, s1);
@@ -300,7 +401,15 @@ ABSL_ATTRIBUTE_ALWAYS_INLINE inline uint64_t Hash64BitLenGt64(
   // bytes at a time. We're going to build up four separate hash states
   // which we will then hash together. This avoids short dependency chains.
   const Vector128 init = Set128(seed, len);
+#if defined(ABSL_AES_INTERNAL_HAVE_RISCV_SIMD)
+  Vector128 s0 = init;
+  Vector128 s1 = init;
+  Vector128 s2 = init;
+  Vector128 s3 = init;
+  AesState64Bytes state{s0, s1, s2, s3};
+#else
   AesState64Bytes state{init, init, init, init};
+#endif
 
   std::tie(ptr, len) = Hash64ByteBlocks<kPrefetch>(ptr, len, state);
 
@@ -312,7 +421,8 @@ ABSL_ATTRIBUTE_ALWAYS_INLINE inline uint64_t Hash64BitLenGt64(
 
   return Mix4x16Vectors(state.s0, state.s1, state.s2, state.s3);
 }
-#else  // !(ABSL_AES_INTERNAL_HAVE_X86_SIMD || ABSL_AES_INTERNAL_HAVE_ARM_SIMD)
+#else  // !(ABSL_AES_INTERNAL_HAVE_X86_SIMD || ABSL_AES_INTERNAL_HAVE_ARM_SIMD
+       // || ABSL_AES_INTERNAL_HAVE_RISCV_SIMD)
 uint64_t Mix32Bytes(const uint8_t* ptr, uint64_t current_state) {
   uint64_t a = absl::base_internal::UnalignedLoad64(ptr);
   uint64_t b = absl::base_internal::UnalignedLoad64(ptr + 8);
@@ -382,7 +492,8 @@ ABSL_ATTRIBUTE_ALWAYS_INLINE inline uint64_t Hash64BitLenGt64(
   // safely read from `ptr + len - 32`.
   return Mix32Bytes(last_32_ptr, current_state);
 }
-#endif  // ABSL_AES_INTERNAL_HAVE_X86_SIMD || ABSL_AES_INTERNAL_HAVE_ARM_SIMD
+#endif  // ABSL_AES_INTERNAL_HAVE_X86_SIMD || ABSL_AES_INTERNAL_HAVE_ARM_SIMD ||
+        // ABSL_AES_INTERNAL_HAVE_RISCV_SIMD
 
 #else  // !ABSL_HAVE_INTRINSIC_INT128
 
