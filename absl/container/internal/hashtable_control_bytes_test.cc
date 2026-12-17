@@ -61,6 +61,18 @@ TEST(BitMask, WithShift_MatchPortable) {
   EXPECT_EQ(*b, 2);
 }
 
+#if defined(__riscv) && (__riscv_xlen == 64) && defined(__riscv_zbb) && \
+    defined(ABSL_IS_LITTLE_ENDIAN)
+TEST(GroupRiscvZbbTest, MatchHasNoFalsePositives) {
+  // Same input as WithShift_MatchPortable where SWAR produces a false positive
+  // at index 3 (byte 0x13 after matching byte 0x12). Zbb orc.b must match only
+  // index 2.
+  ctrl_t group[] = {CtrlT(0x10), CtrlT(0x11), CtrlT(0x12), CtrlT(0x13),
+                    CtrlT(0x14), CtrlT(0x15), CtrlT(0x16), CtrlT(0x17)};
+  EXPECT_THAT(GroupRiscvZbbImpl{group}.Match(0x12), ElementsAre(2));
+}
+#endif
+
 constexpr uint64_t kSome8BytesMask = /*  */ 0x8000808080008000ULL;
 constexpr uint64_t kSome8BytesMaskAllOnes = 0xff00ffffff00ff00ULL;
 constexpr auto kSome8BytesMaskBits = std::array<int, 5>{1, 3, 4, 5, 7};
