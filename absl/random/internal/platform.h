@@ -75,6 +75,8 @@
 #elif defined(__powerpc64__) || defined(__PPC64__) || defined(__powerpc__) || \
     defined(__ppc__) || defined(__PPC__)
 #define ABSL_ARCH_PPC
+#elif defined(__riscv)
+#define ABSL_ARCH_RISCV
 #else
 // Unsupported architecture.
 //  * https://sourceforge.net/p/predef/wiki/Architectures/
@@ -131,6 +133,14 @@
 #define ABSL_HAVE_ACCELERATED_AES 1
 #endif
 
+#elif defined(ABSL_ARCH_RISCV)
+
+// Rely on 64-bit RISC-V Vector (V) + Vector AES (Zvkned) extensions.
+#if (__riscv_xlen == 64) && defined(__riscv_v) && defined(__riscv_zvkned)
+#undef ABSL_HAVE_ACCELERATED_AES
+#define ABSL_HAVE_ACCELERATED_AES 1
+#endif
+
 #endif
 
 // ABSL_RANDOM_INTERNAL_AES_DISPATCH indicates whether the currently active
@@ -161,6 +171,10 @@
 #elif defined(__linux__) && defined(ABSL_ARCH_ARM) && (__ARM_ARCH >= 8)
 // Or when running linux ARM v8 or higher.
 // (This captures a lot of Android configurations.)
+#undef ABSL_RANDOM_INTERNAL_AES_DISPATCH
+#define ABSL_RANDOM_INTERNAL_AES_DISPATCH 1
+#elif defined(__linux__) && defined(ABSL_ARCH_RISCV) && (__riscv_xlen == 64)
+// Or when running linux 64-bit RISC-V.
 #undef ABSL_RANDOM_INTERNAL_AES_DISPATCH
 #define ABSL_RANDOM_INTERNAL_AES_DISPATCH 1
 #endif

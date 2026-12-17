@@ -213,6 +213,9 @@ COPT_VARS = {
         "-mpower8-vector",
         "-mvsx",
     ],
+    "ABSL_RANDOM_HWAES_RISCV64_FLAGS": [
+        "-march=rv64gcv_zvkned",
+    ],
     "ABSL_RANDOM_HWAES_X64_FLAGS": [
         "-maes",
     ],

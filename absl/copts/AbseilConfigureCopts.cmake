@@ -1,5 +1,6 @@
 # See absl/copts/copts.py and absl/copts/generate_copts.py
 include(GENERATED_AbseilCopts)
+include(CheckCXXCompilerFlag)
 
 set(ABSL_DEFAULT_LINKOPTS "")
 
@@ -82,6 +83,20 @@ elseif(_absl_randen_arch MATCHES "^(arm.*|ARM.*|aarch64|AARCH64)$")
 elseif(_absl_randen_arch MATCHES "^(ppc64|powerpc64)(le)?$")
   if(CMAKE_SIZEOF_VOID_P STREQUAL "8")
     set(ABSL_RANDOM_RANDEN_COPTS "${ABSL_RANDOM_HWAES_PPC_FLAGS}")
+  else()
+    set(ABSL_RANDOM_RANDEN_COPTS "")
+  endif()
+elseif(_absl_randen_arch MATCHES "^(riscv64|RISCV64)$")
+  if(CMAKE_SIZEOF_VOID_P STREQUAL "8")
+    check_cxx_compiler_flag(
+      "${ABSL_RANDOM_HWAES_RISCV64_FLAGS}"
+      ABSL_INTERNAL_HAVE_RANDOM_HWAES_RISCV64_FLAGS
+    )
+    if(ABSL_INTERNAL_HAVE_RANDOM_HWAES_RISCV64_FLAGS)
+      set(ABSL_RANDOM_RANDEN_COPTS "${ABSL_RANDOM_HWAES_RISCV64_FLAGS}")
+    else()
+      set(ABSL_RANDOM_RANDEN_COPTS "")
+    endif()
   else()
     set(ABSL_RANDOM_RANDEN_COPTS "")
   endif()

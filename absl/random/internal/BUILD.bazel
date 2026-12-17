@@ -30,6 +30,7 @@ load(
     "//absl:copts/GENERATED_copts.bzl",
     "ABSL_RANDOM_HWAES_ARM64_FLAGS",
     "ABSL_RANDOM_HWAES_PPC_FLAGS",
+    "ABSL_RANDOM_HWAES_RISCV64_FLAGS",
     "ABSL_RANDOM_HWAES_X64_FLAGS",
 )
 
@@ -103,6 +104,14 @@ selects.config_setting_group(
 )
 
 selects.config_setting_group(
+    name = "gcc_compatible-riscv64",
+    match_all = [
+        ":gcc_compatible",
+        "@platforms//cpu:riscv64",
+    ],
+)
+
+selects.config_setting_group(
     name = "gcc_compatible-x86_64",
     match_all = [
         ":gcc_compatible",
@@ -129,6 +138,7 @@ selects.config_setting_group(
 ABSL_RANDOM_RANDEN_COPTS = select({
     ":gcc_compatible-aarch64": ABSL_RANDOM_HWAES_ARM64_FLAGS,
     ":gcc_compatible-ppc_crypto": ABSL_RANDOM_HWAES_PPC_FLAGS,
+    ":gcc_compatible-riscv64": ABSL_RANDOM_HWAES_RISCV64_FLAGS,
     ":gcc_compatible-x86_64": ABSL_RANDOM_HWAES_X64_FLAGS,
     ":clang-cl-x86_64": ABSL_RANDOM_HWAES_X64_FLAGS,
     "//conditions:default": [],
