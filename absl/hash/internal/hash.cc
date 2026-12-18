@@ -51,9 +51,11 @@
 
 #ifdef ABSL_AES_INTERNAL_HAVE_RISCV_SIMD
 #error ABSL_AES_INTERNAL_HAVE_RISCV_SIMD cannot be directly set
-#elif defined(ABSL_HAVE_INTRINSIC_INT128) && defined(__riscv) && \
-    (__riscv_xlen == 64) && defined(__riscv_v) &&                \
-    defined(__riscv_zvkned) && defined(ABSL_IS_LITTLE_ENDIAN)
+#elif defined(ABSL_HAVE_INTRINSIC_INT128) && defined(__riscv) &&             \
+    (__riscv_xlen == 64) && defined(__riscv_v) && defined(__riscv_zvkned) && \
+    defined(ABSL_IS_LITTLE_ENDIAN) &&                                        \
+    ((defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 14)) ||       \
+     (defined(__clang__) && (__clang_major__ >= 20)))
 #include <riscv_vector.h>
 #define ABSL_AES_INTERNAL_HAVE_RISCV_SIMD
 #endif  // ABSL_AES_INTERNAL_HAVE_RISCV_SIMD
@@ -258,20 +260,21 @@ inline Vector128 Load128(const uint8_t* ptr) {
 }
 
 inline Vector128 Set128(uint64_t a, uint64_t b) {
-  const uint64_t lanes[2] = {b, a};
-  return __riscv_vreinterpret_v_u64m1_u32m1(__riscv_vle64_v_u64m1(lanes, 2));
+  vuint64m1_t v = __riscv_vmv_v_x_u64m1(a, 2);
+  v = __riscv_vslide1up_vx_u64m1(v, b, 2);
+  return __riscv_vreinterpret_v_u64m1_u32m1(v);
 }
 
 inline Vector128 Add128(Vector128 a, Vector128 b) {
-  return __riscv_vreinterpret_v_u64m1_u32m1(__riscv_vadd_vv_u64m1(
-      __riscv_vreinterpret_v_u32m1_u64m1(a),
-      __riscv_vreinterpret_v_u32m1_u64m1(b), 2));
+  return __riscv_vreinterpret_v_u64m1_u32m1(
+      __riscv_vadd_vv_u64m1(__riscv_vreinterpret_v_u32m1_u64m1(a),
+                            __riscv_vreinterpret_v_u32m1_u64m1(b), 2));
 }
 
 inline Vector128 Sub128(Vector128 a, Vector128 b) {
-  return __riscv_vreinterpret_v_u64m1_u32m1(__riscv_vsub_vv_u64m1(
-      __riscv_vreinterpret_v_u32m1_u64m1(a),
-      __riscv_vreinterpret_v_u32m1_u64m1(b), 2));
+  return __riscv_vreinterpret_v_u64m1_u32m1(
+      __riscv_vsub_vv_u64m1(__riscv_vreinterpret_v_u32m1_u64m1(a),
+                            __riscv_vreinterpret_v_u32m1_u64m1(b), 2));
 }
 
 // RISC-V vaesem.vv XORs the round key after MixColumns (matching x86 AESENC),
@@ -279,23 +282,11 @@ inline Vector128 Sub128(Vector128 a, Vector128 b) {
 // cipher, unlike x86 AESDEC).
 
 inline Vector128 Encrypt128(Vector128 data, Vector128 key) {
-  __asm__(
-      "vsetivli zero, 4, e32, m1, ta, ma\n\t"
-      "vaesem.vv %0, %1"
-      : "+vr"(data)
-      : "vr"(key)
-      : "vl", "vtype");
-  return data;
+  return __riscv_vaesem_vv_u32m1(data, key, 4);
 }
 
 inline Vector128 Decrypt128(Vector128 data, Vector128 key) {
-  __asm__(
-      "vsetivli zero, 4, e32, m1, ta, ma\n\t"
-      "vaesdm.vv %0, %1"
-      : "+vr"(data)
-      : "vr"(key)
-      : "vl", "vtype");
-  return data;
+  return __riscv_vaesdm_vv_u32m1(data, key, 4);
 }
 
 inline Vector128 MixA(Vector128 a, Vector128 state) {

@@ -312,10 +312,6 @@ list(APPEND ABSL_RANDOM_HWAES_PPC_FLAGS
     "-mvsx"
 )
 
-list(APPEND ABSL_RANDOM_HWAES_RISCV64_FLAGS
-    "-march=rv64gcv_zvkned"
-)
-
 list(APPEND ABSL_RANDOM_HWAES_X64_FLAGS
     "-maes"
 )

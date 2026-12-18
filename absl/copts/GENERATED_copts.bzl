@@ -313,10 +313,6 @@ ABSL_RANDOM_HWAES_PPC_FLAGS = [
     "-mvsx",
 ]
 
-ABSL_RANDOM_HWAES_RISCV64_FLAGS = [
-    "-march=rv64gcv_zvkned",
-]
-
 ABSL_RANDOM_HWAES_X64_FLAGS = [
     "-maes",
 ]

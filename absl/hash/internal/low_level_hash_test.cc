@@ -488,8 +488,10 @@ TEST(LowLevelHashTest, VerifyGolden) {
       0xd3a57a466ea37bf1, 0x0418acab06779206, 0xd5e304cb708562f0,
       0xcc63db86d91fe00c,
   };
-#elif (defined(__riscv) && (__riscv_xlen == 64) && defined(__riscv_v) && \
-       defined(__riscv_zvkned))
+#elif defined(__riscv) && (__riscv_xlen == 64) && defined(__riscv_v) && \
+    defined(__riscv_zvkned) && defined(ABSL_IS_LITTLE_ENDIAN) &&        \
+    ((defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 14)) ||  \
+     (defined(__clang__) && (__clang_major__ >= 20)))
   constexpr uint64_t kGolden[kNumGoldenOutputs] = {
       0xc1adb108569a628a, 0x7f58ec450d5ae475, 0x117eeee64d6b91f5,
       0x5008c9b2470c06d3, 0xb74ef82214667de4, 0x460abdf1e8989504,

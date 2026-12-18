@@ -109,6 +109,14 @@ using absl::random_internal::RandenTraits;
 #else
 #define ABSL_TARGET_CRYPTO __attribute__((target("crypto")))
 #endif
+#elif defined(ABSL_ARCH_RISCV)
+#if defined(__riscv_v) && defined(__riscv_zvkned)
+#define ABSL_TARGET_CRYPTO
+#elif ABSL_HAVE_CPP_ATTRIBUTE(gnu::target)
+#define ABSL_TARGET_CRYPTO [[gnu::target("arch=+v,+zvkned")]]
+#else
+#define ABSL_TARGET_CRYPTO __attribute__((target("arch=+v,+zvkned")))
+#endif
 #else
 #define ABSL_TARGET_CRYPTO
 #endif
@@ -304,13 +312,7 @@ ABSL_TARGET_CRYPTO inline Vector128 AesRound(Vector128 state,
   // It is important to always use the full round function - omitting the
   // final MixColumns reduces security [https://eprint.iacr.org/2010/041.pdf]
   // and does not help because we never decrypt.
-  __asm__(
-      "vsetivli zero, 4, e32, m1, ta, ma\n\t"
-      "vaesem.vv %0, %1"
-      : "+vr"(state)
-      : "vr"(round_key)
-      : "vl", "vtype");
-  return state;
+  return __riscv_vaesem_vv_u32m1(state, round_key, 4);
 }
 
 ABSL_TARGET_CRYPTO inline void SwapEndian(void*) {}
