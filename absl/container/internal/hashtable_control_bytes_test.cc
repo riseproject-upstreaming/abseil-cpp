@@ -17,6 +17,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <vector>
 
 #include "gmock/gmock.h"
@@ -61,12 +62,13 @@ TEST(BitMask, WithShift_MatchPortable) {
   EXPECT_EQ(*b, 2);
 }
 
-#if defined(__riscv) && (__riscv_xlen == 64) && defined(__riscv_zbb) && \
-    defined(ABSL_IS_LITTLE_ENDIAN)
+#ifdef ABSL_INTERNAL_HAVE_RISCV_ZBB
 TEST(GroupRiscvZbbTest, MatchHasNoFalsePositives) {
   // Same input as WithShift_MatchPortable where SWAR produces a false positive
   // at index 3 (byte 0x13 after matching byte 0x12). Zbb orc.b must match only
-  // index 2.
+  // index 2 and keep GroupPortableImpl's NullifyBitsOnIteration=false BitMask.
+  static_assert(std::is_same_v<GroupRiscvZbbImpl::BitMaskType,
+                               GroupPortableImpl::BitMaskType>);
   ctrl_t group[] = {CtrlT(0x10), CtrlT(0x11), CtrlT(0x12), CtrlT(0x13),
                     CtrlT(0x14), CtrlT(0x15), CtrlT(0x16), CtrlT(0x17)};
   EXPECT_THAT(GroupRiscvZbbImpl{group}.Match(0x12), ElementsAre(2));
