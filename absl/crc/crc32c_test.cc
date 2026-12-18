@@ -124,6 +124,28 @@ TEST(CRC32C, ExtendUnalignedAndMultiBlockMatchesReference) {
       }
     }
   }
+
+  // Exercise multi-KB multi-stream vector folding across VLEN=128/256/512
+  // and unaligned starts/ends.
+  constexpr size_t kLargeLen = 4111;
+  std::string large(kLargeLen + kMaxAlign, '\0');
+  for (size_t i = 0; i < large.size(); ++i) {
+    large[i] = static_cast<char>((i * 197 + 53) & 0xff);
+  }
+  constexpr size_t kLargeSizes[] = {1024, 1535, 2048, 4096, kLargeLen};
+  for (const size_t align : {size_t{0}, size_t{1}, size_t{5}, size_t{8}}) {
+    const char* data = large.data() + align;
+    for (const size_t len : kLargeSizes) {
+      absl::crc32c_t expected{0xc99465aa};
+      for (size_t i = 0; i < len; ++i) {
+        expected = absl::ExtendCrc32c(expected, absl::string_view(data + i, 1));
+      }
+      EXPECT_EQ(absl::ExtendCrc32c(absl::crc32c_t{0xc99465aa},
+                                   absl::string_view(data, len)),
+                expected)
+          << "align=" << align << " len=" << len;
+    }
+  }
 }
 
 TEST(CRC32C, ExtendByZeroes) {
@@ -162,6 +184,32 @@ TEST(CRC32C, ExtendByZeroesAllLengthBits) {
     }
     EXPECT_EQ(absl::ExtendCrc32cByZeroes(base_crc, static_cast<size_t>(length)),
               expected_value);
+  }
+}
+
+TEST(CRC32C, UnextendByZeroesAllLengthBits) {
+  const absl::crc32c_t base_crc = absl::crc32c_t{0xc99465aa};
+  for (size_t bit = 0; bit < sizeof(size_t) * 8; ++bit) {
+    const size_t length = size_t{1} << bit;
+    SCOPED_TRACE(length);
+    const absl::crc32c_t extended =
+        absl::ExtendCrc32cByZeroes(base_crc, length);
+    EXPECT_EQ(absl::crc_internal::UnextendCrc32cByZeroes(extended, length),
+              base_crc);
+  }
+  constexpr uint64_t kCompositeLengths[] = {
+      std::numeric_limits<uint32_t>::max(),
+      0x12345678ULL,
+      std::numeric_limits<uint64_t>::max(),
+      0x12345678abcdefffULL,
+  };
+  for (const uint64_t length : kCompositeLengths) {
+    if (length > std::numeric_limits<size_t>::max()) continue;
+    SCOPED_TRACE(length);
+    const size_t n = static_cast<size_t>(length);
+    const absl::crc32c_t extended = absl::ExtendCrc32cByZeroes(base_crc, n);
+    EXPECT_EQ(absl::crc_internal::UnextendCrc32cByZeroes(extended, n),
+              base_crc);
   }
 }
 

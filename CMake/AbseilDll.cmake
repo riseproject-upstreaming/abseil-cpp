@@ -662,18 +662,6 @@ function(absl_make_dll)
     )
     unset(_randen_hwaes_copts)
   endif()
-  if (NOT ABSL_INTERNAL_MAKE_DLL_TEST AND ABSL_CRC_RISCV_ZBC_COPTS)
-    set_property(
-      SOURCE "crc/internal/crc_riscv_zbc.cc"
-      APPEND PROPERTY COMPILE_OPTIONS ${ABSL_CRC_RISCV_ZBC_COPTS}
-    )
-  endif()
-  if (NOT ABSL_INTERNAL_MAKE_DLL_TEST AND ABSL_CRC_RISCV_ZVBC_COPTS)
-    set_property(
-      SOURCE "crc/internal/crc_riscv_zvbc.cc"
-      APPEND PROPERTY COMPILE_OPTIONS ${ABSL_CRC_RISCV_ZVBC_COPTS}
-    )
-  endif()
   target_link_libraries(
     ${_dll}
     PRIVATE

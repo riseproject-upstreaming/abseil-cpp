@@ -13,24 +13,47 @@
 // limitations under the License.
 
 // Scalar Zbc/Zbkc carry-less multiplication kernel for RISC-V CRC32C.
-// Isolated in its own translation unit so -march=rv64gc_zbc (or rv64gc_zbkc)
-// applies only to this file and never leaks Zbc instructions into baseline
-// code. Based on https://github.com/abseil/abseil-cpp/pull/1986.
-
-#include "absl/crc/internal/crc_riscv_internal.h"
+// Uses 4 independent 128-bit fold streams (64 B/iteration) and a 2-instruction
+// 64-bit Barrett reduction for the finish, tail, and short inputs, plus
+// carry-less multiply ExtendByZeroes/UnextendByZeroes.
+// Based on https://github.com/abseil/abseil-cpp/pull/1986.
 
 #include <cstddef>
 #include <cstdint>
 
+#include "absl/base/attributes.h"
 #include "absl/base/config.h"
-#include "absl/base/internal/endian.h"
+#include "absl/crc/internal/crc_riscv_internal.h"
+#include "absl/numeric/bits.h"
+
+#if defined(__riscv) && (__riscv_xlen == 64) && defined(ABSL_IS_LITTLE_ENDIAN)
+#if (defined(__riscv_zbc) || defined(__riscv_zbkc)) && \
+    defined(__has_include) && __has_include(<riscv_bitmanip.h>)
+#include <riscv_bitmanip.h>
+#define ABSL_INTERNAL_HAVE_CRC_RISCV_ZBC 1
+#define ABSL_INTERNAL_CRC_RISCV_ZBC_USE_HEADER 1
+#define ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET
+#elif defined(__clang__) && (__clang_major__ >= 19)
+// Clang 19+ supports __builtin_riscv_clmul{,h}_64 under target("arch=+zbkc")
+// without downgrading the translation unit's baseline -march (and Zbkc is
+// legal on both Zbc and Zbkc-only CPUs). GCC 14 does not expose scalar
+// bitmanip builtins under function target attributes, so GCC requires Zbc or
+// Zbkc in the build's -march (while Zvbc still dispatches via target attr).
+#define ABSL_INTERNAL_HAVE_CRC_RISCV_ZBC 1
+#define ABSL_INTERNAL_CRC_RISCV_ZBC_USE_HEADER 0
+#if ABSL_HAVE_CPP_ATTRIBUTE(gnu::target)
+#define ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET [[gnu::target("arch=+zbkc")]]
+#else
+#define ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET __attribute__((target("arch=+zbkc")))
+#endif
+#endif
+#endif
 
 namespace absl {
 ABSL_NAMESPACE_BEGIN
 namespace crc_internal {
 
-#if defined(__riscv) && (__riscv_xlen == 64) && \
-    (defined(__riscv_zbc) || defined(__riscv_zbkc))
+#if defined(ABSL_INTERNAL_HAVE_CRC_RISCV_ZBC)
 
 namespace {
 
@@ -39,88 +62,151 @@ struct V128 {
   uint64_t hi;
 };
 
-inline uint64_t ClMul(uint64_t a, uint64_t b) {
-  uint64_t out;
-  __asm__("clmul %0, %1, %2" : "=r"(out) : "r"(a), "r"(b));
-  return out;
+ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET inline uint64_t ClMul(uint64_t a,
+                                                         uint64_t b) {
+#if ABSL_INTERNAL_CRC_RISCV_ZBC_USE_HEADER
+  return __riscv_clmul_64(a, b);
+#else
+  return __builtin_riscv_clmul_64(a, b);
+#endif
 }
 
-inline uint64_t ClMulH(uint64_t a, uint64_t b) {
-  uint64_t out;
-  __asm__("clmulh %0, %1, %2" : "=r"(out) : "r"(a), "r"(b));
-  return out;
+ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET inline uint64_t ClMulH(uint64_t a,
+                                                          uint64_t b) {
+#if ABSL_INTERNAL_CRC_RISCV_ZBC_USE_HEADER
+  return __riscv_clmulh_64(a, b);
+#else
+  return __builtin_riscv_clmulh_64(a, b);
+#endif
 }
 
-inline V128 ClMul128(uint64_t a, uint64_t b) {
-  return V128{ClMul(a, b), ClMulH(a, b)};
+ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET inline uint64_t LoadAligned64(
+    const unsigned char* p) {
+  uint64_t v;
+  __builtin_memcpy(&v, __builtin_assume_aligned(p, 8), sizeof(v));
+  return v;
 }
 
-inline V128 Xor(V128 a, V128 b) { return V128{a.lo ^ b.lo, a.hi ^ b.hi}; }
-
-inline V128 AndMask32(V128 a) {
-  constexpr uint64_t kMask = 0x00000000FFFFFFFFULL;
-  return V128{a.lo & kMask, a.hi & kMask};
+ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET inline V128 LoadAligned128(
+    const unsigned char* p) {
+  return V128{LoadAligned64(p), LoadAligned64(p + 8)};
 }
 
-inline V128 ShiftRight64(V128 a) { return V128{a.hi, 0}; }
-
-inline V128 ShiftRight32(V128 a) {
-  return V128{(a.lo >> 32) | (a.hi << 32), a.hi >> 32};
+ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET inline V128 Fold128(V128 state, V128 next,
+                                                       uint64_t k_lo,
+                                                       uint64_t k_hi) {
+  const uint64_t lo = ClMul(state.lo, k_lo) ^ ClMul(state.hi, k_hi) ^ next.lo;
+  const uint64_t hi = ClMulH(state.lo, k_lo) ^ ClMulH(state.hi, k_hi) ^ next.hi;
+  return V128{lo, hi};
 }
 
-inline V128 Load128(const unsigned char* p) {
-  return V128{absl::little_endian::Load64(p),
-              absl::little_endian::Load64(p + 8)};
+// Full 8-byte CRC32C step via 64-bit Barrett reduction (2 instructions:
+// clmul + clmulh, compatible with both Zbc and Zbkc).
+ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET inline uint32_t Crc32cU64(uint32_t crc,
+                                                             uint64_t word) {
+  const uint64_t x = word ^ static_cast<uint64_t>(crc);
+  const uint64_t q = ClMul(x, kRiscvCrc32cBarrettMu);
+  return static_cast<uint32_t>(ClMulH(q, kRiscvCrc32cBarrettPoly));
+}
+
+ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET inline uint32_t MultiplyWithExtraX33(
+    uint32_t a, uint32_t b) {
+  return Crc32cU64(0,
+                   ClMul(static_cast<uint64_t>(a), static_cast<uint64_t>(b)));
+}
+
+ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET inline uint32_t ApplyZeroPowers(
+    uint32_t crc, size_t length, const uint32_t (&powers)[64]) {
+  if (length == 0) return crc;
+  int index = absl::countr_zero(length);
+  uint32_t factor = powers[index];
+  length &= length - 1;
+  while (length != 0) {
+    index = absl::countr_zero(length);
+    factor = MultiplyWithExtraX33(factor, powers[index]);
+    length &= length - 1;
+  }
+  return MultiplyWithExtraX33(crc, factor);
 }
 
 }  // namespace
 
 bool HasCrc32cRiscvZbcKernel() { return true; }
 
-// Precondition: len >= 32 and len % 16 == 0.
-uint32_t Crc32cFoldRiscvZbc(uint32_t crc, const unsigned char* buf,
-                            size_t len) {
-  // CRC32C (Castagnoli) folding and Barrett reduction constants matching
-  // Abseil's x86/ARM combined implementation and PR #1986.
-  constexpr uint64_t kK5 = 0x0f20c0dfeULL;  // x^160 mod P (reflected)
-  constexpr uint64_t kK6 = 0x14cd00bd6ULL;  // x^96 mod P (reflected)
-  constexpr uint64_t kK7 = 0x0dd45aab8ULL;  // x^64 mod P (reflected)
-  constexpr uint64_t kP1 = 0x105ec76f0ULL;  // P (reflected, shifted)
-  constexpr uint64_t kP2 = 0x0dea713f1ULL;  // mu (reflected)
+// Precondition: buf is 8-byte aligned, len >= 8, and len % 8 == 0.
+ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET uint32_t
+Crc32cFoldRiscvZbc(uint32_t crc, const unsigned char* buf, size_t len) {
+  constexpr uint64_t kFold16Lo = kRiscvCrc32cFoldLo[0];
+  constexpr uint64_t kFold16Hi = kRiscvCrc32cFoldHi[0];
+  constexpr uint64_t kFold64Lo = kRiscvCrc32cFoldLo[2];
+  constexpr uint64_t kFold64Hi = kRiscvCrc32cFoldHi[2];
 
-  V128 x = Load128(buf);
-  x.lo ^= static_cast<uint64_t>(crc);
-  buf += 16;
-  len -= 16;
+  if (len >= 128) {
+    // 4 independent 128-bit streams (64 B/iteration) to hide clmul latency.
+    V128 x0 = LoadAligned128(buf);
+    V128 x1 = LoadAligned128(buf + 16);
+    V128 x2 = LoadAligned128(buf + 32);
+    V128 x3 = LoadAligned128(buf + 48);
+    x0.lo ^= static_cast<uint64_t>(crc);
+    buf += 64;
+    len -= 64;
 
-  while (len >= 16) {
-    const V128 block = Load128(buf);
-    const V128 lo = ClMul128(x.lo, kK5);
-    const V128 hi = ClMul128(x.hi, kK6);
-    x = Xor(Xor(lo, hi), block);
+    while (len >= 64) {
+      x0 = Fold128(x0, LoadAligned128(buf), kFold64Lo, kFold64Hi);
+      x1 = Fold128(x1, LoadAligned128(buf + 16), kFold64Lo, kFold64Hi);
+      x2 = Fold128(x2, LoadAligned128(buf + 32), kFold64Lo, kFold64Hi);
+      x3 = Fold128(x3, LoadAligned128(buf + 48), kFold64Lo, kFold64Hi);
+      buf += 64;
+      len -= 64;
+    }
+
+    // Reduce 4 streams -> 2 streams -> 1 stream.
+    constexpr uint64_t kFold32Lo = kRiscvCrc32cFoldLo[1];
+    constexpr uint64_t kFold32Hi = kRiscvCrc32cFoldHi[1];
+    x2 = Fold128(x0, x2, kFold32Lo, kFold32Hi);
+    x3 = Fold128(x1, x3, kFold32Lo, kFold32Hi);
+    V128 x = Fold128(x2, x3, kFold16Lo, kFold16Hi);
+
+    while (len >= 16) {
+      x = Fold128(x, LoadAligned128(buf), kFold16Lo, kFold16Hi);
+      buf += 16;
+      len -= 16;
+    }
+
+    crc = Crc32cU64(Crc32cU64(0, x.lo), x.hi);
+  } else if (len >= 48) {
+    V128 x = LoadAligned128(buf);
+    x.lo ^= static_cast<uint64_t>(crc);
     buf += 16;
     len -= 16;
+
+    while (len >= 16) {
+      x = Fold128(x, LoadAligned128(buf), kFold16Lo, kFold16Hi);
+      buf += 16;
+      len -= 16;
+    }
+
+    crc = Crc32cU64(Crc32cU64(0, x.lo), x.hi);
   }
 
-  // Fold 128 -> 64.
-  x = Xor(ShiftRight64(x), ClMul128(kK6, x.lo));
-
-  // Fold 64 -> 32.
-  {
-    const V128 tmp = ShiftRight32(x);
-    x = AndMask32(x);
-    x = Xor(ClMul128(kK7, x.lo), tmp);
+  // Scalar 8-byte Barrett loop for short inputs and any remaining 8-byte word.
+  while (len >= 8) {
+    crc = Crc32cU64(crc, LoadAligned64(buf));
+    buf += 8;
+    len -= 8;
   }
 
-  // Barrett reduction to 32-bit.
-  {
-    V128 tmp = AndMask32(x);
-    tmp = AndMask32(ClMul128(kP2, tmp.lo));
-    tmp = ClMul128(kP1, tmp.lo);
-    x = Xor(x, tmp);
-  }
+  return crc;
+}
 
-  return static_cast<uint32_t>((x.lo >> 32) & 0xFFFFFFFFU);
+ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET uint32_t
+Crc32cExtendByZeroesRiscvZbc(uint32_t crc, size_t length) {
+  return ApplyZeroPowers(crc, length, kRiscvCrc32cZeroPowers);
+}
+
+ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET uint32_t
+Crc32cUnextendByZeroesRiscvZbc(uint32_t crc, size_t length) {
+  return ApplyZeroPowers(crc, length, kRiscvCrc32cInvZeroPowers);
 }
 
 #else
@@ -130,6 +216,10 @@ bool HasCrc32cRiscvZbcKernel() { return false; }
 uint32_t Crc32cFoldRiscvZbc(uint32_t crc, const unsigned char*, size_t) {
   return crc;
 }
+
+uint32_t Crc32cExtendByZeroesRiscvZbc(uint32_t crc, size_t) { return crc; }
+
+uint32_t Crc32cUnextendByZeroesRiscvZbc(uint32_t crc, size_t) { return crc; }
 
 #endif
 

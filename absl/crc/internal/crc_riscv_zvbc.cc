@@ -13,23 +13,48 @@
 // limitations under the License.
 
 // Vector Zvbc carry-less multiplication kernel for RISC-V CRC32C.
-// Isolated in its own translation unit so -march=rv64gcv_zvbc applies only to
-// this file and never leaks vector instructions into baseline or Zbc-only
-// builds. Uses 4-stream (64-byte) deinterleaved folding at e64,m2,vl=4 which
-// works for any VLEN >= 128 without vector shuffles.
-
-#include "absl/crc/internal/crc_riscv_internal.h"
+// Uses function-level target("arch=+v,+zvbc") and <riscv_vector.h> intrinsics
+// (no per-file -march downgrade, no inline assembly):
+//   - VLEN-agnostic vlseg2e64 loads at e64m4 (VLMAX streams, scaling with VLEN)
+//   - In-register LMUL 4 -> 2 -> 1 vget and vslidedown tree reduction
+//   - 2-instruction 64-bit Barrett finish, tail, and short inputs (using scalar
+//     Zbc/Zbkc when compiled in, otherwise Zvbc vl=1 intrinsics)
+//   - Accelerated ExtendByZeroes and UnextendByZeroes.
 
 #include <cstddef>
 #include <cstdint>
 
+#include "absl/base/attributes.h"
 #include "absl/base/config.h"
-#include "absl/base/internal/endian.h"
+#include "absl/crc/internal/crc_riscv_internal.h"
+#include "absl/numeric/bits.h"
 
-#if defined(__riscv) && (__riscv_xlen == 64) && defined(__riscv_v) && \
-    defined(__riscv_zvbc) && defined(ABSL_IS_LITTLE_ENDIAN)
+#if defined(__riscv) && (__riscv_xlen == 64) &&                        \
+    defined(ABSL_IS_LITTLE_ENDIAN) &&                                  \
+    ((defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 14)) || \
+     (defined(__clang__) && (__clang_major__ >= 20)))
 #include <riscv_vector.h>
 #define ABSL_INTERNAL_HAVE_CRC_RISCV_ZVBC 1
+#if defined(__riscv_v) && defined(__riscv_zvbc)
+#define ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET
+#elif ABSL_HAVE_CPP_ATTRIBUTE(gnu::target)
+#define ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET [[gnu::target("arch=+v,+zvbc")]]
+#else
+#define ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET \
+  __attribute__((target("arch=+v,+zvbc")))
+#endif
+// Use <riscv_bitmanip.h> scalar clmul only when V + Zvbc are also in the
+// baseline -march (making ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET empty) so GCC 14
+// does not reject inlining <riscv_bitmanip.h>'s always_inline wrappers across
+// differing function target attributes.
+#if defined(__riscv_v) && defined(__riscv_zvbc) &&     \
+    (defined(__riscv_zbc) || defined(__riscv_zbkc)) && \
+    defined(__has_include) && __has_include(<riscv_bitmanip.h>)
+#include <riscv_bitmanip.h>
+#define ABSL_INTERNAL_CRC_RISCV_ZVBC_HAS_SCALAR_CLMUL 1
+#else
+#define ABSL_INTERNAL_CRC_RISCV_ZVBC_HAS_SCALAR_CLMUL 0
+#endif
 #endif
 
 namespace absl {
@@ -40,155 +65,295 @@ namespace crc_internal {
 
 namespace {
 
-struct V128 {
-  uint64_t lo;
-  uint64_t hi;
-};
-
-// 64x64 -> 128 carry-less multiply using Zvbc at vl=1 (no scalar Zbc needed).
-inline V128 ClMul128Zvbc(uint64_t a, uint64_t b) {
-  uint64_t lo;
-  uint64_t hi;
-  vuint64m1_t va = __riscv_vmv_v_x_u64m1(a, 1);
-  vuint64m1_t vlo;
-  vuint64m1_t vhi;
-  __asm__(
-      "vsetivli zero, 1, e64, m1, ta, ma\n\t"
-      "vclmul.vx %0, %2, %3\n\t"
-      "vclmulh.vx %1, %2, %3"
-      : "=&vr"(vlo), "=&vr"(vhi)
-      : "vr"(va), "r"(b)
-      : "vl", "vtype");
-  lo = __riscv_vmv_x_s_u64m1_u64(vlo);
-  hi = __riscv_vmv_x_s_u64m1_u64(vhi);
-  return V128{lo, hi};
+ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET inline uint64_t LoadAligned64(
+    const unsigned char* p) {
+  uint64_t v;
+  __builtin_memcpy(&v, __builtin_assume_aligned(p, 8), sizeof(v));
+  return v;
 }
 
-inline V128 Xor(V128 a, V128 b) { return V128{a.lo ^ b.lo, a.hi ^ b.hi}; }
-
-inline V128 AndMask32(V128 a) {
-  constexpr uint64_t kMask = 0x00000000FFFFFFFFULL;
-  return V128{a.lo & kMask, a.hi & kMask};
+ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET inline uint64_t ClMulScalar(uint64_t a,
+                                                                uint64_t b) {
+#if ABSL_INTERNAL_CRC_RISCV_ZVBC_HAS_SCALAR_CLMUL
+  return __riscv_clmul_64(a, b);
+#else
+  vuint64m1_t va = __riscv_vmv_s_x_u64m1(a, 1);
+  return __riscv_vmv_x_s_u64m1_u64(__riscv_vclmul_vx_u64m1(va, b, 1));
+#endif
 }
 
-inline V128 ShiftRight64(V128 a) { return V128{a.hi, 0}; }
-
-inline V128 ShiftRight32(V128 a) {
-  return V128{(a.lo >> 32) | (a.hi << 32), a.hi >> 32};
+ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET inline uint32_t Crc32cU64(uint32_t crc,
+                                                              uint64_t word) {
+  const uint64_t x = word ^ static_cast<uint64_t>(crc);
+#if ABSL_INTERNAL_CRC_RISCV_ZVBC_HAS_SCALAR_CLMUL
+  const uint64_t q = __riscv_clmul_64(x, kRiscvCrc32cBarrettMu);
+  return static_cast<uint32_t>(__riscv_clmulh_64(q, kRiscvCrc32cBarrettPoly));
+#else
+  vuint64m1_t vx = __riscv_vmv_s_x_u64m1(x, 1);
+  vuint64m1_t vq = __riscv_vclmul_vx_u64m1(vx, kRiscvCrc32cBarrettMu, 1);
+  vuint64m1_t vr = __riscv_vclmulh_vx_u64m1(vq, kRiscvCrc32cBarrettPoly, 1);
+  return static_cast<uint32_t>(__riscv_vmv_x_s_u64m1_u64(vr));
+#endif
 }
 
-inline V128 Load128(const unsigned char* p) {
-  return V128{absl::little_endian::Load64(p),
-              absl::little_endian::Load64(p + 8)};
+ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET inline uint32_t MultiplyWithExtraX33(
+    uint32_t a, uint32_t b) {
+  return Crc32cU64(
+      0, ClMulScalar(static_cast<uint64_t>(a), static_cast<uint64_t>(b)));
+}
+
+ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET inline uint32_t ApplyZeroPowers(
+    uint32_t crc, size_t length, const uint32_t (&powers)[64]) {
+  if (length == 0) return crc;
+  int index = absl::countr_zero(length);
+  uint32_t factor = powers[index];
+  length &= length - 1;
+  while (length != 0) {
+    index = absl::countr_zero(length);
+    factor = MultiplyWithExtraX33(factor, powers[index]);
+    length &= length - 1;
+  }
+  return MultiplyWithExtraX33(crc, factor);
+}
+
+// Reduces `cur_vl` (power of two >= 1) 128-bit streams in LMUL=1 registers
+// (v_lo, v_hi) down to a single 32-bit CRC without any stack round trip.
+ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET inline uint32_t ReduceM1ToCrc32c(
+    vuint64m1_t v_lo, vuint64m1_t v_hi, size_t cur_vl) {
+  while (cur_vl > 1) {
+    const size_t half = cur_vl >> 1;
+    const size_t log2_half = static_cast<size_t>(absl::countr_zero(half));
+    const uint64_t k_lo = kRiscvCrc32cFoldLo[log2_half];
+    const uint64_t k_hi = kRiscvCrc32cFoldHi[log2_half];
+
+    vuint64m1_t hi_lo = __riscv_vslidedown_vx_u64m1(v_lo, half, half);
+    vuint64m1_t hi_hi = __riscv_vslidedown_vx_u64m1(v_hi, half, half);
+
+    vuint64m1_t t_lo = __riscv_vclmul_vx_u64m1(v_lo, k_lo, half);
+    vuint64m1_t t_hi = __riscv_vclmulh_vx_u64m1(v_lo, k_lo, half);
+    vuint64m1_t u_lo = __riscv_vclmul_vx_u64m1(v_hi, k_hi, half);
+    vuint64m1_t u_hi = __riscv_vclmulh_vx_u64m1(v_hi, k_hi, half);
+
+    v_lo = __riscv_vxor_vv_u64m1(__riscv_vxor_vv_u64m1(t_lo, u_lo, half), hi_lo,
+                                 half);
+    v_hi = __riscv_vxor_vv_u64m1(__riscv_vxor_vv_u64m1(t_hi, u_hi, half), hi_hi,
+                                 half);
+    cur_vl = half;
+  }
+
+  const uint64_t s_lo = __riscv_vmv_x_s_u64m1_u64(v_lo);
+  const uint64_t s_hi = __riscv_vmv_x_s_u64m1_u64(v_hi);
+  return Crc32cU64(Crc32cU64(0, s_lo), s_hi);
 }
 
 }  // namespace
 
 bool HasCrc32cRiscvZvbcKernel() { return true; }
 
-// Precondition: len >= 32 and len % 16 == 0.
-uint32_t Crc32cFoldRiscvZvbc(uint32_t crc, const unsigned char* buf,
-                             size_t len) {
-  // CRC32C (Castagnoli) reflected folding and Barrett reduction constants:
-  // rk(n) = bit_reflect(x^n mod P, 33).
-  constexpr uint64_t kFold64Lo = 0x0740eef02ULL;  // x^(512 + 64 - 32) mod P
-  constexpr uint64_t kFold64Hi = 0x09e4addf8ULL;  // x^(512 - 32) mod P
-  constexpr uint64_t kK5 = 0x0f20c0dfeULL;        // x^(128 + 64 - 32) mod P
-  constexpr uint64_t kK6 = 0x14cd00bd6ULL;        // x^(128 - 32) mod P
-  constexpr uint64_t kK7 = 0x0dd45aab8ULL;        // x^64 mod P
-  constexpr uint64_t kP1 = 0x105ec76f0ULL;        // P (reflected, shifted)
-  constexpr uint64_t kP2 = 0x0dea713f1ULL;        // mu (reflected)
+// Precondition: buf is 8-byte aligned, len >= 8, and len % 8 == 0.
+ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET uint32_t
+Crc32cFoldRiscvZvbc(uint32_t crc, const unsigned char* buf, size_t len) {
+  constexpr size_t kMaxStreams = size_t{1} << kRiscvCrc32cMaxFoldLog2;
+  const size_t vlmax_m4 = __riscv_vsetvlmax_e64m4();
+  const size_t chunk_m4 = vlmax_m4 * 16;
 
-  V128 x;
+  // Require vlmax_m4 <= kMaxStreams so the vget(..., 1) LMUL 4 -> 2 -> 1
+  // reductions always split at vl_m4 / 2 (never reading uninitialized tail).
+  if (vlmax_m4 <= kMaxStreams && len >= chunk_m4) {
+    const size_t vl_m4 = vlmax_m4;
+    const size_t log2_m4 = static_cast<size_t>(absl::countr_zero(vl_m4));
+    const uint64_t k_lo_m4 = kRiscvCrc32cFoldLo[log2_m4];
+    const uint64_t k_hi_m4 = kRiscvCrc32cFoldHi[log2_m4];
 
-  if (len >= 128) {
-    // 4-stream (64-byte) deinterleaved vector folding at e64,m2,vl=4.
-    // v_lo holds [s0.lo, s1.lo, s2.lo, s3.lo], v_hi holds [s0.hi..s3.hi].
-    const uint64_t crc_init[4] = {static_cast<uint64_t>(crc), 0, 0, 0};
-    vuint64m2_t v_lo = __riscv_vxor_vv_u64m2(
-        __riscv_vlse64_v_u64m2(reinterpret_cast<const uint64_t*>(buf), 16, 4),
-        __riscv_vle64_v_u64m2(crc_init, 4), 4);
-    vuint64m2_t v_hi = __riscv_vlse64_v_u64m2(
-        reinterpret_cast<const uint64_t*>(buf + 8), 16, 4);
-    buf += 64;
-    len -= 64;
+    vuint64m4x2_t seg = __riscv_vlseg2e64_v_u64m4x2(
+        reinterpret_cast<const uint64_t*>(__builtin_assume_aligned(buf, 8)),
+        vl_m4);
+    vuint64m4_t v_lo = __riscv_vget_v_u64m4x2_u64m4(seg, 0);
+    vuint64m4_t v_hi = __riscv_vget_v_u64m4x2_u64m4(seg, 1);
 
-    while (len >= 64) {
-      vuint64m2_t next_lo =
-          __riscv_vlse64_v_u64m2(reinterpret_cast<const uint64_t*>(buf), 16, 4);
-      vuint64m2_t next_hi = __riscv_vlse64_v_u64m2(
-          reinterpret_cast<const uint64_t*>(buf + 8), 16, 4);
+    // Inject initial CRC into lane 0 of v_lo without touching the stack.
+    vuint64m1_t v_lo0 = __riscv_vget_v_u64m4_u64m1(v_lo, 0);
+    const uint64_t lane0 =
+        __riscv_vmv_x_s_u64m1_u64(v_lo0) ^ static_cast<uint64_t>(crc);
+    v_lo0 = __riscv_vmv_s_x_u64m1_tu(v_lo0, lane0, 1);
+    v_lo = __riscv_vset_v_u64m1_u64m4(v_lo, 0, v_lo0);
 
-      vuint64m2_t t_lo;
-      vuint64m2_t t_hi;
-      vuint64m2_t u_lo;
-      vuint64m2_t u_hi;
-      __asm__(
-          "vsetivli zero, 4, e64, m2, ta, ma\n\t"
-          "vclmul.vx %0, %4, %6\n\t"
-          "vclmulh.vx %1, %4, %6\n\t"
-          "vclmul.vx %2, %5, %7\n\t"
-          "vclmulh.vx %3, %5, %7"
-          : "=&vr"(t_lo), "=&vr"(t_hi), "=&vr"(u_lo), "=&vr"(u_hi)
-          : "vr"(v_lo), "vr"(v_hi), "r"(kFold64Lo), "r"(kFold64Hi)
-          : "vl", "vtype");
+    buf += chunk_m4;
+    len -= chunk_m4;
 
-      v_lo = __riscv_vxor_vv_u64m2(__riscv_vxor_vv_u64m2(t_lo, u_lo, 4),
-                                   next_lo, 4);
-      v_hi = __riscv_vxor_vv_u64m2(__riscv_vxor_vv_u64m2(t_hi, u_hi, 4),
-                                   next_hi, 4);
-      buf += 64;
-      len -= 64;
+    while (len >= chunk_m4) {
+      vuint64m4x2_t next = __riscv_vlseg2e64_v_u64m4x2(
+          reinterpret_cast<const uint64_t*>(__builtin_assume_aligned(buf, 8)),
+          vl_m4);
+      vuint64m4_t next_lo = __riscv_vget_v_u64m4x2_u64m4(next, 0);
+      vuint64m4_t next_hi = __riscv_vget_v_u64m4x2_u64m4(next, 1);
+
+      vuint64m4_t t_lo = __riscv_vclmul_vx_u64m4(v_lo, k_lo_m4, vl_m4);
+      vuint64m4_t t_hi = __riscv_vclmulh_vx_u64m4(v_lo, k_lo_m4, vl_m4);
+      vuint64m4_t u_lo = __riscv_vclmul_vx_u64m4(v_hi, k_hi_m4, vl_m4);
+      vuint64m4_t u_hi = __riscv_vclmulh_vx_u64m4(v_hi, k_hi_m4, vl_m4);
+
+      v_lo = __riscv_vxor_vv_u64m4(__riscv_vxor_vv_u64m4(t_lo, u_lo, vl_m4),
+                                   next_lo, vl_m4);
+      v_hi = __riscv_vxor_vv_u64m4(__riscv_vxor_vv_u64m4(t_hi, u_hi, vl_m4),
+                                   next_hi, vl_m4);
+      buf += chunk_m4;
+      len -= chunk_m4;
     }
 
-    // Reduce the 4 streams [0..3] sequentially into a single 128-bit state.
-    uint64_t lo_arr[4];
-    uint64_t hi_arr[4];
-    __riscv_vse64_v_u64m2(lo_arr, v_lo, 4);
-    __riscv_vse64_v_u64m2(hi_arr, v_hi, 4);
+    // Reduce LMUL 4 -> LMUL 2 in registers.
+    const size_t vl_m2 = vl_m4 >> 1;
+    const size_t chunk_m2 = vl_m2 * 16;
+    const uint64_t k_lo_m2 = kRiscvCrc32cFoldLo[log2_m4 - 1];
+    const uint64_t k_hi_m2 = kRiscvCrc32cFoldHi[log2_m4 - 1];
 
-    x = V128{lo_arr[0], hi_arr[0]};
-    for (int i = 1; i < 4; ++i) {
-      const V128 lo = ClMul128Zvbc(x.lo, kK5);
-      const V128 hi = ClMul128Zvbc(x.hi, kK6);
-      x = Xor(Xor(lo, hi), V128{lo_arr[i], hi_arr[i]});
+    vuint64m2_t lo0_m2 = __riscv_vget_v_u64m4_u64m2(v_lo, 0);
+    vuint64m2_t lo1_m2 = __riscv_vget_v_u64m4_u64m2(v_lo, 1);
+    vuint64m2_t hi0_m2 = __riscv_vget_v_u64m4_u64m2(v_hi, 0);
+    vuint64m2_t hi1_m2 = __riscv_vget_v_u64m4_u64m2(v_hi, 1);
+
+    vuint64m2_t m2_lo = __riscv_vxor_vv_u64m2(
+        __riscv_vxor_vv_u64m2(__riscv_vclmul_vx_u64m2(lo0_m2, k_lo_m2, vl_m2),
+                              __riscv_vclmul_vx_u64m2(hi0_m2, k_hi_m2, vl_m2),
+                              vl_m2),
+        lo1_m2, vl_m2);
+    vuint64m2_t m2_hi = __riscv_vxor_vv_u64m2(
+        __riscv_vxor_vv_u64m2(__riscv_vclmulh_vx_u64m2(lo0_m2, k_lo_m2, vl_m2),
+                              __riscv_vclmulh_vx_u64m2(hi0_m2, k_hi_m2, vl_m2),
+                              vl_m2),
+        hi1_m2, vl_m2);
+
+    if (len >= chunk_m2) {
+      vuint64m2x2_t next = __riscv_vlseg2e64_v_u64m2x2(
+          reinterpret_cast<const uint64_t*>(__builtin_assume_aligned(buf, 8)),
+          vl_m2);
+      vuint64m2_t next_lo = __riscv_vget_v_u64m2x2_u64m2(next, 0);
+      vuint64m2_t next_hi = __riscv_vget_v_u64m2x2_u64m2(next, 1);
+
+      vuint64m2_t t_lo = __riscv_vclmul_vx_u64m2(m2_lo, k_lo_m2, vl_m2);
+      vuint64m2_t t_hi = __riscv_vclmulh_vx_u64m2(m2_lo, k_lo_m2, vl_m2);
+      vuint64m2_t u_lo = __riscv_vclmul_vx_u64m2(m2_hi, k_hi_m2, vl_m2);
+      vuint64m2_t u_hi = __riscv_vclmulh_vx_u64m2(m2_hi, k_hi_m2, vl_m2);
+
+      m2_lo = __riscv_vxor_vv_u64m2(__riscv_vxor_vv_u64m2(t_lo, u_lo, vl_m2),
+                                    next_lo, vl_m2);
+      m2_hi = __riscv_vxor_vv_u64m2(__riscv_vxor_vv_u64m2(t_hi, u_hi, vl_m2),
+                                    next_hi, vl_m2);
+      buf += chunk_m2;
+      len -= chunk_m2;
     }
-  } else {
-    x = Load128(buf);
-    x.lo ^= static_cast<uint64_t>(crc);
-    buf += 16;
-    len -= 16;
+
+    // Reduce LMUL 2 -> LMUL 1 in registers.
+    const size_t vl_m1 = vl_m2 >> 1;
+    const size_t chunk_m1 = vl_m1 * 16;
+    const uint64_t k_lo_m1 = kRiscvCrc32cFoldLo[log2_m4 - 2];
+    const uint64_t k_hi_m1 = kRiscvCrc32cFoldHi[log2_m4 - 2];
+
+    vuint64m1_t lo0_m1 = __riscv_vget_v_u64m2_u64m1(m2_lo, 0);
+    vuint64m1_t lo1_m1 = __riscv_vget_v_u64m2_u64m1(m2_lo, 1);
+    vuint64m1_t hi0_m1 = __riscv_vget_v_u64m2_u64m1(m2_hi, 0);
+    vuint64m1_t hi1_m1 = __riscv_vget_v_u64m2_u64m1(m2_hi, 1);
+
+    vuint64m1_t m1_lo = __riscv_vxor_vv_u64m1(
+        __riscv_vxor_vv_u64m1(__riscv_vclmul_vx_u64m1(lo0_m1, k_lo_m1, vl_m1),
+                              __riscv_vclmul_vx_u64m1(hi0_m1, k_hi_m1, vl_m1),
+                              vl_m1),
+        lo1_m1, vl_m1);
+    vuint64m1_t m1_hi = __riscv_vxor_vv_u64m1(
+        __riscv_vxor_vv_u64m1(__riscv_vclmulh_vx_u64m1(lo0_m1, k_lo_m1, vl_m1),
+                              __riscv_vclmulh_vx_u64m1(hi0_m1, k_hi_m1, vl_m1),
+                              vl_m1),
+        hi1_m1, vl_m1);
+
+    if (len >= chunk_m1) {
+      vuint64m1x2_t next = __riscv_vlseg2e64_v_u64m1x2(
+          reinterpret_cast<const uint64_t*>(__builtin_assume_aligned(buf, 8)),
+          vl_m1);
+      vuint64m1_t next_lo = __riscv_vget_v_u64m1x2_u64m1(next, 0);
+      vuint64m1_t next_hi = __riscv_vget_v_u64m1x2_u64m1(next, 1);
+
+      vuint64m1_t t_lo = __riscv_vclmul_vx_u64m1(m1_lo, k_lo_m1, vl_m1);
+      vuint64m1_t t_hi = __riscv_vclmulh_vx_u64m1(m1_lo, k_lo_m1, vl_m1);
+      vuint64m1_t u_lo = __riscv_vclmul_vx_u64m1(m1_hi, k_hi_m1, vl_m1);
+      vuint64m1_t u_hi = __riscv_vclmulh_vx_u64m1(m1_hi, k_hi_m1, vl_m1);
+
+      m1_lo = __riscv_vxor_vv_u64m1(__riscv_vxor_vv_u64m1(t_lo, u_lo, vl_m1),
+                                    next_lo, vl_m1);
+      m1_hi = __riscv_vxor_vv_u64m1(__riscv_vxor_vv_u64m1(t_hi, u_hi, vl_m1),
+                                    next_hi, vl_m1);
+      buf += chunk_m1;
+      len -= chunk_m1;
+    }
+
+    crc = ReduceM1ToCrc32c(m1_lo, m1_hi, vl_m1);
+  } else if (len >= 64) {
+    // Medium inputs (64 B .. chunk_m4 - 8 B), or any VLEN exceeding
+    // kMaxStreams at e64m4: fold at e64m1 using the largest power-of-two
+    // stream count fitting vlmax_m1, kMaxStreams, and len / 16 (safe because
+    // ReduceM1ToCrc32c uses vslidedown rather than vget).
+    const size_t vlmax_m1 = __riscv_vsetvlmax_e64m1();
+    const size_t vl_m1 = vlmax_m1 < kMaxStreams ? vlmax_m1 : kMaxStreams;
+    size_t vl = absl::bit_floor(len >> 4);
+    if (vl > vl_m1) vl = vl_m1;
+    const size_t chunk = vl * 16;
+    const size_t log2_vl = static_cast<size_t>(absl::countr_zero(vl));
+    const uint64_t k_lo = kRiscvCrc32cFoldLo[log2_vl];
+    const uint64_t k_hi = kRiscvCrc32cFoldHi[log2_vl];
+
+    vuint64m1x2_t seg = __riscv_vlseg2e64_v_u64m1x2(
+        reinterpret_cast<const uint64_t*>(__builtin_assume_aligned(buf, 8)),
+        vl);
+    vuint64m1_t m1_lo = __riscv_vget_v_u64m1x2_u64m1(seg, 0);
+    vuint64m1_t m1_hi = __riscv_vget_v_u64m1x2_u64m1(seg, 1);
+
+    const uint64_t lane0 =
+        __riscv_vmv_x_s_u64m1_u64(m1_lo) ^ static_cast<uint64_t>(crc);
+    m1_lo = __riscv_vmv_s_x_u64m1_tu(m1_lo, lane0, 1);
+    buf += chunk;
+    len -= chunk;
+
+    while (len >= chunk) {
+      vuint64m1x2_t next = __riscv_vlseg2e64_v_u64m1x2(
+          reinterpret_cast<const uint64_t*>(__builtin_assume_aligned(buf, 8)),
+          vl);
+      vuint64m1_t next_lo = __riscv_vget_v_u64m1x2_u64m1(next, 0);
+      vuint64m1_t next_hi = __riscv_vget_v_u64m1x2_u64m1(next, 1);
+
+      vuint64m1_t t_lo = __riscv_vclmul_vx_u64m1(m1_lo, k_lo, vl);
+      vuint64m1_t t_hi = __riscv_vclmulh_vx_u64m1(m1_lo, k_lo, vl);
+      vuint64m1_t u_lo = __riscv_vclmul_vx_u64m1(m1_hi, k_hi, vl);
+      vuint64m1_t u_hi = __riscv_vclmulh_vx_u64m1(m1_hi, k_hi, vl);
+
+      m1_lo = __riscv_vxor_vv_u64m1(__riscv_vxor_vv_u64m1(t_lo, u_lo, vl),
+                                    next_lo, vl);
+      m1_hi = __riscv_vxor_vv_u64m1(__riscv_vxor_vv_u64m1(t_hi, u_hi, vl),
+                                    next_hi, vl);
+      buf += chunk;
+      len -= chunk;
+    }
+
+    crc = ReduceM1ToCrc32c(m1_lo, m1_hi, vl);
   }
 
-  // Fold any remaining 16-byte blocks.
-  while (len >= 16) {
-    const V128 block = Load128(buf);
-    const V128 lo = ClMul128Zvbc(x.lo, kK5);
-    const V128 hi = ClMul128Zvbc(x.hi, kK6);
-    x = Xor(Xor(lo, hi), block);
-    buf += 16;
-    len -= 16;
+  // Scalar 8-byte Barrett loop for short inputs and remainder after vector
+  // folding (removes the 32 B minimum and the vector tail loop).
+  while (len >= 8) {
+    crc = Crc32cU64(crc, LoadAligned64(buf));
+    buf += 8;
+    len -= 8;
   }
 
-  // Fold 128 -> 64.
-  x = Xor(ShiftRight64(x), ClMul128Zvbc(kK6, x.lo));
+  return crc;
+}
 
-  // Fold 64 -> 32.
-  {
-    const V128 tmp = ShiftRight32(x);
-    x = AndMask32(x);
-    x = Xor(ClMul128Zvbc(kK7, x.lo), tmp);
-  }
+ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET uint32_t
+Crc32cExtendByZeroesRiscvZvbc(uint32_t crc, size_t length) {
+  return ApplyZeroPowers(crc, length, kRiscvCrc32cZeroPowers);
+}
 
-  // Barrett reduction to 32-bit.
-  {
-    V128 tmp = AndMask32(x);
-    tmp = AndMask32(ClMul128Zvbc(kP2, tmp.lo));
-    tmp = ClMul128Zvbc(kP1, tmp.lo);
-    x = Xor(x, tmp);
-  }
-
-  return static_cast<uint32_t>((x.lo >> 32) & 0xFFFFFFFFU);
+ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET uint32_t
+Crc32cUnextendByZeroesRiscvZvbc(uint32_t crc, size_t length) {
+  return ApplyZeroPowers(crc, length, kRiscvCrc32cInvZeroPowers);
 }
 
 #else
@@ -198,6 +363,10 @@ bool HasCrc32cRiscvZvbcKernel() { return false; }
 uint32_t Crc32cFoldRiscvZvbc(uint32_t crc, const unsigned char*, size_t) {
   return crc;
 }
+
+uint32_t Crc32cExtendByZeroesRiscvZvbc(uint32_t crc, size_t) { return crc; }
+
+uint32_t Crc32cUnextendByZeroesRiscvZvbc(uint32_t crc, size_t) { return crc; }
 
 #endif
 

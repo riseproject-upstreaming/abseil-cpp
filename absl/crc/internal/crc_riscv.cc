@@ -34,8 +34,9 @@ namespace crc_internal {
 namespace {
 
 using FoldFn = uint32_t (*)(uint32_t, const unsigned char*, size_t);
+using ZeroesFn = uint32_t (*)(uint32_t, size_t);
 
-template <FoldFn kFoldFn>
+template <FoldFn kFoldFn, ZeroesFn kExtendZeroesFn, ZeroesFn kUnextendZeroesFn>
 class CRC32AcceleratedRISCV final : public CRC32 {
  public:
   CRC32AcceleratedRISCV() = default;
@@ -43,19 +44,16 @@ class CRC32AcceleratedRISCV final : public CRC32 {
 
   void Extend(uint32_t* crc, const void* bytes, size_t length) const override {
     const unsigned char* buf = static_cast<const unsigned char*>(bytes);
-    constexpr size_t kMinLen = 32;
-    constexpr size_t kChunkLen = 16;
-
-    if (length < kMinLen) {
-      CRC32::Extend(crc, bytes, length);
+    if (length < 8) {
+      CRC32::Extend(crc, buf, length);
       return;
     }
 
-    // Align buf to an 8-byte boundary so vector 64-bit loads are naturally
-    // aligned even on strict-alignment cores.
+    // Align buf to an 8-byte boundary first so all 64-bit scalar and vector
+    // loads are naturally aligned even under strict alignment.
     const size_t align_bytes = (8 - (reinterpret_cast<uintptr_t>(buf) & 7)) & 7;
     if (align_bytes != 0) {
-      if (length - align_bytes < kMinLen) {
+      if (length - align_bytes < 8) {
         CRC32::Extend(crc, buf, length);
         return;
       }
@@ -64,12 +62,22 @@ class CRC32AcceleratedRISCV final : public CRC32 {
       length -= align_bytes;
     }
 
-    const size_t tail_length = length % kChunkLen;
+    const size_t tail_length = length & 7;
     const size_t bulk_length = length - tail_length;
     *crc = kFoldFn(*crc, buf, bulk_length);
     if (tail_length != 0) {
       CRC32::Extend(crc, buf + bulk_length, tail_length);
     }
+  }
+
+  void ExtendByZeroes(uint32_t* crc, size_t length) const override {
+    if (length == 0) return;
+    *crc = kExtendZeroesFn(*crc, length);
+  }
+
+  void UnextendByZeroes(uint32_t* crc, size_t length) const override {
+    if (length == 0) return;
+    *crc = kUnextendZeroesFn(*crc, length);
   }
 };
 
@@ -77,10 +85,14 @@ class CRC32AcceleratedRISCV final : public CRC32 {
 
 CRCImpl* TryNewCRC32AcceleratedRISCV() {
   if (base_internal::SupportsRiscvZvbc() && HasCrc32cRiscvZvbcKernel()) {
-    return new CRC32AcceleratedRISCV<&Crc32cFoldRiscvZvbc>();
+    return new CRC32AcceleratedRISCV<&Crc32cFoldRiscvZvbc,
+                                     &Crc32cExtendByZeroesRiscvZvbc,
+                                     &Crc32cUnextendByZeroesRiscvZvbc>();
   }
   if (base_internal::SupportsRiscvClmul() && HasCrc32cRiscvZbcKernel()) {
-    return new CRC32AcceleratedRISCV<&Crc32cFoldRiscvZbc>();
+    return new CRC32AcceleratedRISCV<&Crc32cFoldRiscvZbc,
+                                     &Crc32cExtendByZeroesRiscvZbc,
+                                     &Crc32cUnextendByZeroesRiscvZbc>();
   }
   return nullptr;
 }

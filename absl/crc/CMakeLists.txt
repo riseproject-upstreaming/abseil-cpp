@@ -40,18 +40,6 @@ absl_cc_library(
     absl::raw_logging_internal
 )
 
-if(ABSL_CRC_RISCV_ZBC_COPTS)
-  set_property(SOURCE "internal/crc_riscv_zbc.cc" APPEND PROPERTY
-    COMPILE_OPTIONS ${ABSL_CRC_RISCV_ZBC_COPTS}
-  )
-endif()
-
-if(ABSL_CRC_RISCV_ZVBC_COPTS)
-  set_property(SOURCE "internal/crc_riscv_zvbc.cc" APPEND PROPERTY
-    COMPILE_OPTIONS ${ABSL_CRC_RISCV_ZVBC_COPTS}
-  )
-endif()
-
 absl_cc_library(
   NAME
     crc32c

@@ -1,6 +1,5 @@
 # See absl/copts/copts.py and absl/copts/generate_copts.py
 include(GENERATED_AbseilCopts)
-include(CheckCXXCompilerFlag)
 
 set(ABSL_DEFAULT_LINKOPTS "")
 
@@ -90,26 +89,6 @@ else()
   set(ABSL_RANDOM_RANDEN_COPTS "")
 endif()
 unset(_absl_randen_arch)
-
-set(ABSL_CRC_RISCV_ZBC_COPTS "")
-set(ABSL_CRC_RISCV_ZVBC_COPTS "")
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(riscv64|RISCV64)$" AND
-   CMAKE_SIZEOF_VOID_P STREQUAL "8")
-  check_cxx_compiler_flag("-march=rv64gc_zbc" ABSL_INTERNAL_HAVE_MARCH_RV64GC_ZBC)
-  if(ABSL_INTERNAL_HAVE_MARCH_RV64GC_ZBC)
-    set(ABSL_CRC_RISCV_ZBC_COPTS "-march=rv64gc_zbc")
-  else()
-    check_cxx_compiler_flag("-march=rv64gc_zbkc" ABSL_INTERNAL_HAVE_MARCH_RV64GC_ZBKC)
-    if(ABSL_INTERNAL_HAVE_MARCH_RV64GC_ZBKC)
-      set(ABSL_CRC_RISCV_ZBC_COPTS "-march=rv64gc_zbkc")
-    endif()
-  endif()
-
-  check_cxx_compiler_flag("-march=rv64gcv_zvbc" ABSL_INTERNAL_HAVE_MARCH_RV64GCV_ZVBC)
-  if(ABSL_INTERNAL_HAVE_MARCH_RV64GCV_ZVBC)
-    set(ABSL_CRC_RISCV_ZVBC_COPTS "-march=rv64gcv_zvbc")
-  endif()
-endif()
 
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "QCC")
