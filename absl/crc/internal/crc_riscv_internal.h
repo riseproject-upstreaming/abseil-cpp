@@ -116,6 +116,11 @@ uint32_t Crc32cFoldRiscvZvbc(uint32_t crc, const unsigned char* buf,
 uint32_t Crc32cExtendByZeroesRiscvZvbc(uint32_t crc, size_t length);
 uint32_t Crc32cUnextendByZeroesRiscvZvbc(uint32_t crc, size_t length);
 
+bool HasCrc32cRiscvZvbcZbcKernel();
+// Precondition: buf is 8-byte aligned, len >= 8, and len % 8 == 0.
+uint32_t Crc32cFoldRiscvZvbcZbc(uint32_t crc, const unsigned char* buf,
+                                size_t len);
+
 }  // namespace crc_internal
 ABSL_NAMESPACE_END
 }  // namespace absl

@@ -84,10 +84,18 @@ class CRC32AcceleratedRISCV final : public CRC32 {
 }  // namespace
 
 CRCImpl* TryNewCRC32AcceleratedRISCV() {
-  if (base_internal::SupportsRiscvZvbc() && HasCrc32cRiscvZvbcKernel()) {
-    return new CRC32AcceleratedRISCV<&Crc32cFoldRiscvZvbc,
-                                     &Crc32cExtendByZeroesRiscvZvbc,
-                                     &Crc32cUnextendByZeroesRiscvZvbc>();
+  if (base_internal::SupportsRiscvZvbc()) {
+    if (base_internal::SupportsRiscvClmul() && HasCrc32cRiscvZvbcZbcKernel() &&
+        HasCrc32cRiscvZbcKernel()) {
+      return new CRC32AcceleratedRISCV<&Crc32cFoldRiscvZvbcZbc,
+                                       &Crc32cExtendByZeroesRiscvZbc,
+                                       &Crc32cUnextendByZeroesRiscvZbc>();
+    }
+    if (HasCrc32cRiscvZvbcKernel()) {
+      return new CRC32AcceleratedRISCV<&Crc32cFoldRiscvZvbc,
+                                       &Crc32cExtendByZeroesRiscvZvbc,
+                                       &Crc32cUnextendByZeroesRiscvZvbc>();
+    }
   }
   if (base_internal::SupportsRiscvClmul() && HasCrc32cRiscvZbcKernel()) {
     return new CRC32AcceleratedRISCV<&Crc32cFoldRiscvZbc,
