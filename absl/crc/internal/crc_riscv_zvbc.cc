@@ -18,7 +18,9 @@
 //   - VLEN-agnostic vlseg2e64 loads at e64m4 (VLMAX streams, scaling with VLEN)
 //   - In-register LMUL 4 -> 2 -> 1 vget and vslidedown tree reduction
 //   - 2-instruction 64-bit Barrett finish, tail, and short inputs (using scalar
-//     Zbc/Zbkc when compiled in, otherwise Zvbc vl=1 intrinsics)
+//     Zbc/Zbkc when in baseline -march, a Clang 20+ runtime-dispatched
+//     target("arch=+v,+zvbc,+zbkc") variant when Zbc/Zbkc is detected at
+//     runtime, or Zvbc vl=1 intrinsics otherwise)
 //   - Accelerated ExtendByZeroes and UnextendByZeroes.
 
 #include <cstddef>
@@ -53,15 +55,25 @@
 #else
 #define ABSL_INTERNAL_CRC_RISCV_ZVBC_HAS_SCALAR_CLMUL 0
 // When Zbc/Zbkc is not in -march, Clang 20+ supports __builtin_riscv_clmul{,h}
-// under target("arch=+zbkc"), so emit a Zvbc+Zbkc variant selected at runtime
-// when hwprobe reports both Zvbc and Zbc/Zbkc.
+// under function target attributes, so emit a Zvbc+Zbkc variant selected at
+// runtime when hwprobe reports both Zvbc and Zbc/Zbkc. Include +v,+zvbc in the
+// target attribute when they are not in -march so FoldZvbcBulk can inline into
+// Crc32cFoldRiscvZvbcZbc without an sret stack round trip.
 #if defined(__clang__) && (__clang_major__ >= 20)
 #define ABSL_INTERNAL_CRC_RISCV_ZVBC_HAS_ZBC_VARIANT 1
+#if defined(__riscv_v) && defined(__riscv_zvbc)
 #if ABSL_HAVE_CPP_ATTRIBUTE(gnu::target)
 #define ABSL_INTERNAL_CRC_RISCV_ZBKC_TARGET [[gnu::target("arch=+zbkc")]]
 #else
 #define ABSL_INTERNAL_CRC_RISCV_ZBKC_TARGET \
   __attribute__((target("arch=+zbkc")))
+#endif
+#elif ABSL_HAVE_CPP_ATTRIBUTE(gnu::target)
+#define ABSL_INTERNAL_CRC_RISCV_ZBKC_TARGET \
+  [[gnu::target("arch=+v,+zvbc,+zbkc")]]
+#else
+#define ABSL_INTERNAL_CRC_RISCV_ZBKC_TARGET \
+  __attribute__((target("arch=+v,+zvbc,+zbkc")))
 #endif
 #else
 #define ABSL_INTERNAL_CRC_RISCV_ZVBC_HAS_ZBC_VARIANT 0
@@ -77,6 +89,15 @@ namespace crc_internal {
 
 namespace {
 
+#if ABSL_INTERNAL_CRC_RISCV_ZVBC_HAS_SCALAR_CLMUL || \
+    ABSL_INTERNAL_CRC_RISCV_ZVBC_HAS_ZBC_VARIANT
+#if defined(__clang__)
+using ClmulArg = int64_t;
+#else
+using ClmulArg = uint64_t;
+#endif
+#endif
+
 ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET inline uint64_t LoadAligned64(
     const unsigned char* p) {
   uint64_t v;
@@ -87,7 +108,8 @@ ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET inline uint64_t LoadAligned64(
 ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET inline uint64_t ClMulScalar(uint64_t a,
                                                                 uint64_t b) {
 #if ABSL_INTERNAL_CRC_RISCV_ZVBC_HAS_SCALAR_CLMUL
-  return __builtin_riscv_clmul_64(a, b);
+  return static_cast<uint64_t>(__builtin_riscv_clmul_64(
+      static_cast<ClmulArg>(a), static_cast<ClmulArg>(b)));
 #else
   vuint64m1_t va = __riscv_vmv_s_x_u64m1(a, 1);
   return __riscv_vmv_x_s_u64m1_u64(__riscv_vclmul_vx_u64m1(va, b, 1));
@@ -98,9 +120,12 @@ ABSL_INTERNAL_CRC_RISCV_ZVBC_TARGET inline uint32_t Crc32cU64(uint32_t crc,
                                                               uint64_t word) {
   const uint64_t x = word ^ static_cast<uint64_t>(crc);
 #if ABSL_INTERNAL_CRC_RISCV_ZVBC_HAS_SCALAR_CLMUL
-  const uint64_t q = __builtin_riscv_clmul_64(x, kRiscvCrc32cBarrettMu);
-  return static_cast<uint32_t>(
-      __builtin_riscv_clmulh_64(q, kRiscvCrc32cBarrettPoly));
+  const uint64_t q = static_cast<uint64_t>(__builtin_riscv_clmul_64(
+      static_cast<ClmulArg>(x), static_cast<ClmulArg>(kRiscvCrc32cBarrettMu)));
+  const uint64_t r = static_cast<uint64_t>(__builtin_riscv_clmulh_64(
+      static_cast<ClmulArg>(q),
+      static_cast<ClmulArg>(kRiscvCrc32cBarrettPoly)));
+  return static_cast<uint32_t>(r);
 #else
   vuint64m1_t vx = __riscv_vmv_s_x_u64m1(x, 1);
   vuint64m1_t vq = __riscv_vclmul_vx_u64m1(vx, kRiscvCrc32cBarrettMu, 1);
@@ -361,9 +386,12 @@ ABSL_INTERNAL_CRC_RISCV_ZBKC_TARGET inline uint64_t LoadAligned64Zbkc(
 ABSL_INTERNAL_CRC_RISCV_ZBKC_TARGET inline uint32_t Crc32cU64Zbkc(
     uint32_t crc, uint64_t word) {
   const uint64_t x = word ^ static_cast<uint64_t>(crc);
-  const uint64_t q = __builtin_riscv_clmul_64(x, kRiscvCrc32cBarrettMu);
-  return static_cast<uint32_t>(
-      __builtin_riscv_clmulh_64(q, kRiscvCrc32cBarrettPoly));
+  const uint64_t q = static_cast<uint64_t>(__builtin_riscv_clmul_64(
+      static_cast<ClmulArg>(x), static_cast<ClmulArg>(kRiscvCrc32cBarrettMu)));
+  const uint64_t r = static_cast<uint64_t>(__builtin_riscv_clmulh_64(
+      static_cast<ClmulArg>(q),
+      static_cast<ClmulArg>(kRiscvCrc32cBarrettPoly)));
+  return static_cast<uint32_t>(r);
 }
 #endif
 

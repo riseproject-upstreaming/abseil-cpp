@@ -256,11 +256,11 @@ uint64_t Mix4x16Vectors(Vector128 a, Vector128 b, Vector128 c, Vector128 d) {
 using Vector128 = vuint32m1_t;
 
 inline Vector128 Load128(const uint8_t* ptr) {
-#if defined(__riscv_misaligned_avoid)
-  return __riscv_vreinterpret_v_u8m1_u32m1(__riscv_vle8_v_u8m1(ptr, 16));
-#else
+#if defined(__riscv_misaligned_fast)
   return __riscv_vreinterpret_v_u64m1_u32m1(
       __riscv_vle64_v_u64m1(reinterpret_cast<const uint64_t*>(ptr), 2));
+#else
+  return __riscv_vreinterpret_v_u8m1_u32m1(__riscv_vle8_v_u8m1(ptr, 16));
 #endif
 }
 

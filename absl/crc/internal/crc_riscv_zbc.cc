@@ -62,12 +62,21 @@ struct V128 {
   uint64_t hi;
 };
 
+#if !ABSL_INTERNAL_CRC_RISCV_ZBC_USE_HEADER
+#if defined(__clang__)
+using ClmulArg = int64_t;
+#else
+using ClmulArg = uint64_t;
+#endif
+#endif
+
 ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET inline uint64_t ClMul(uint64_t a,
                                                          uint64_t b) {
 #if ABSL_INTERNAL_CRC_RISCV_ZBC_USE_HEADER
   return __riscv_clmul_64(a, b);
 #else
-  return __builtin_riscv_clmul_64(a, b);
+  return static_cast<uint64_t>(__builtin_riscv_clmul_64(
+      static_cast<ClmulArg>(a), static_cast<ClmulArg>(b)));
 #endif
 }
 
@@ -76,7 +85,8 @@ ABSL_INTERNAL_CRC_RISCV_ZBC_TARGET inline uint64_t ClMulH(uint64_t a,
 #if ABSL_INTERNAL_CRC_RISCV_ZBC_USE_HEADER
   return __riscv_clmulh_64(a, b);
 #else
-  return __builtin_riscv_clmulh_64(a, b);
+  return static_cast<uint64_t>(__builtin_riscv_clmulh_64(
+      static_cast<ClmulArg>(a), static_cast<ClmulArg>(b)));
 #endif
 }
 

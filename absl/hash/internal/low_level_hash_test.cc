@@ -621,6 +621,37 @@ TEST(LowLevelHashTest, VerifyGolden) {
                  << "i = " << i << "; len = " << inputs[i].data.size());
     EXPECT_EQ(hash_fn(inputs[i].data, inputs[i].seed), kGolden[i]);
   }
+
+  // Verify unaligned base pointers (offsets 1..15) across all size regimes:
+  // 33..64 B, 65..320 B, 321..1024 B, and >1024 B.
+  constexpr size_t kUnalignedIndices[] = {
+      0,                    // 34 B (33..64 B)
+      30,                   // 64 B (33..64 B)
+      31,                   // 65 B (65..320 B)
+      kNumShortCases + 1,   // 320 B (65..320 B)
+      kNumShortCases + 2,   // 321 B (321..1024 B)
+      kNumShortCases + 5,   // 1024 B (321..1024 B)
+      kNumShortCases + 6,   // 1057 B (>1024 B)
+      kNumShortCases + 13,  // 4072 B (>1024 B)
+  };
+  std::vector<char> padded(max_long_len + 48, '\x5a');
+  const uintptr_t raw = reinterpret_cast<uintptr_t>(padded.data());
+  char* const aligned_base = padded.data() + ((16 - (raw & 15)) & 15);
+  ASSERT_EQ(reinterpret_cast<uintptr_t>(aligned_base) & 15, uintptr_t{0});
+  for (size_t i : kUnalignedIndices) {
+    const std::string& data = inputs[i].data;
+    for (size_t offset = 1; offset < 16; ++offset) {
+      SCOPED_TRACE(::testing::Message()
+                   << "i = " << i << "; len = " << data.size()
+                   << "; offset = " << offset);
+      std::copy(data.begin(), data.end(), aligned_base + offset);
+      EXPECT_EQ(
+          hash_fn(std::string_view(aligned_base + offset, data.size()),
+                  inputs[i].seed),
+          kGolden[i]);
+      aligned_base[offset] = '\x5a';
+    }
+  }
 #endif
 }
 
