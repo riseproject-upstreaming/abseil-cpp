@@ -256,7 +256,12 @@ uint64_t Mix4x16Vectors(Vector128 a, Vector128 b, Vector128 c, Vector128 d) {
 using Vector128 = vuint32m1_t;
 
 inline Vector128 Load128(const uint8_t* ptr) {
+#if defined(__riscv_misaligned_avoid)
   return __riscv_vreinterpret_v_u8m1_u32m1(__riscv_vle8_v_u8m1(ptr, 16));
+#else
+  return __riscv_vreinterpret_v_u64m1_u32m1(
+      __riscv_vle64_v_u64m1(reinterpret_cast<const uint64_t*>(ptr), 2));
+#endif
 }
 
 inline Vector128 Set128(uint64_t a, uint64_t b) {
@@ -289,22 +294,6 @@ inline Vector128 Decrypt128(Vector128 data, Vector128 key) {
   return __riscv_vaesdm_vv_u32m1(data, key, 4);
 }
 
-inline Vector128 MixA(Vector128 a, Vector128 state) {
-  return Decrypt128(Add128(state, a), state);
-}
-
-inline Vector128 MixB(Vector128 b, Vector128 state) {
-  return Decrypt128(Sub128(state, b), state);
-}
-
-inline Vector128 MixC(Vector128 c, Vector128 state) {
-  return Encrypt128(Add128(state, c), state);
-}
-
-inline Vector128 MixD(Vector128 d, Vector128 state) {
-  return Encrypt128(Sub128(state, d), state);
-}
-
 inline uint64_t ExtractLow64(Vector128 v) {
   return __riscv_vmv_x_s_u64m1_u64(__riscv_vreinterpret_v_u32m1_u64m1(v));
 }
@@ -316,8 +305,12 @@ inline uint64_t ExtractHigh64(Vector128 v) {
 
 inline uint64_t Mix4x16Vectors(Vector128 a, Vector128 b, Vector128 c,
                                Vector128 d) {
-  Vector128 res128 =
-      Add128(Encrypt128(Add128(a, c), d), Decrypt128(Sub128(b, d), a));
+  // Group e64 operations before e32 AES rounds to minimize vsetivli changes.
+  Vector128 ac = Add128(a, c);
+  Vector128 bd = Sub128(b, d);
+  Vector128 enc = Encrypt128(ac, d);
+  Vector128 dec = Decrypt128(bd, a);
+  Vector128 res128 = Add128(enc, dec);
   uint64_t x64 = ExtractLow64(res128);
   uint64_t y64 = ExtractHigh64(res128);
   return x64 ^ y64;
@@ -333,19 +326,33 @@ inline uint64_t Mix4x16Vectors(Vector128 a, Vector128 b, Vector128 c,
 ABSL_ATTRIBUTE_ALWAYS_INLINE inline void MixAB(const uint8_t* p,
                                                Vector128& state0,
                                                Vector128& state1) {
+#if defined(ABSL_AES_INTERNAL_HAVE_RISCV_SIMD)
+  Vector128 a = Add128(state0, Load128(p));
+  Vector128 b = Sub128(state1, Load128(p + 16));
+  state0 = Decrypt128(a, state0);
+  state1 = Decrypt128(b, state1);
+#else
   Vector128 a = Load128(p);
   Vector128 b = Load128(p + 16);
   state0 = MixA(a, state0);
   state1 = MixB(b, state1);
+#endif
 }
 
 ABSL_ATTRIBUTE_ALWAYS_INLINE inline void MixCD(const uint8_t* p,
                                                Vector128& state2,
                                                Vector128& state3) {
+#if defined(ABSL_AES_INTERNAL_HAVE_RISCV_SIMD)
+  Vector128 c = Add128(state2, Load128(p));
+  Vector128 d = Sub128(state3, Load128(p + 16));
+  state2 = Encrypt128(c, state2);
+  state3 = Encrypt128(d, state3);
+#else
   Vector128 c = Load128(p);
   Vector128 d = Load128(p + 16);
   state2 = MixC(c, state2);
   state3 = MixD(d, state3);
+#endif
 }
 
 ABSL_ATTRIBUTE_ALWAYS_INLINE inline uint64_t Hash64BitLen33To64(
@@ -356,8 +363,20 @@ ABSL_ATTRIBUTE_ALWAYS_INLINE inline uint64_t Hash64BitLen33To64(
   Vector128 state1 = state0;
   Vector128 state2 = state0;
   Vector128 state3 = state0;
+#if defined(ABSL_AES_INTERNAL_HAVE_RISCV_SIMD)
+  const uint8_t* last = ptr + len - 32;
+  Vector128 a = Add128(state0, Load128(ptr));
+  Vector128 b = Sub128(state1, Load128(ptr + 16));
+  Vector128 c = Add128(state2, Load128(last));
+  Vector128 d = Sub128(state3, Load128(last + 16));
+  state0 = Decrypt128(a, state0);
+  state1 = Decrypt128(b, state1);
+  state2 = Encrypt128(c, state2);
+  state3 = Encrypt128(d, state3);
+#else
   MixAB(ptr, state0, state1);
   MixCD(ptr + len - 32, state2, state3);
+#endif
 
   // Perform another round of encryption to mix bits between two halves of the
   // input.
@@ -380,8 +399,22 @@ struct AesState64Bytes {
 #endif
 
   ABSL_ATTRIBUTE_ALWAYS_INLINE void Mix64Bytes(const uint8_t* p) {
+#if defined(ABSL_AES_INTERNAL_HAVE_RISCV_SIMD)
+    // Batch all e64 loads and 64-bit lane add/sub operations before the four
+    // e32 AES rounds so both GCC and Clang emit only two vsetivli transitions
+    // per 64-byte iteration.
+    Vector128 a = Add128(s0, Load128(p));
+    Vector128 b = Sub128(s1, Load128(p + 16));
+    Vector128 c = Add128(s2, Load128(p + 32));
+    Vector128 d = Sub128(s3, Load128(p + 48));
+    s0 = Decrypt128(a, s0);
+    s1 = Decrypt128(b, s1);
+    s2 = Encrypt128(c, s2);
+    s3 = Encrypt128(d, s3);
+#else
     MixAB(p, s0, s1);
     MixCD(p + 32, s2, s3);
+#endif
   }
 };
 
