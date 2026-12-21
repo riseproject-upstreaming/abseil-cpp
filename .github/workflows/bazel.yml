@@ -25,13 +25,8 @@ on:
         description: "Bazel toolchain config (--config=<toolchain>)"
         required: true
         type: string
-      remote_config:
-        description: "Bazel remote config (--config=<remote_config>)"
-        required: false
-        default: "remote"
-        type: string
-      container_image:
-        description: "Docker container image to run in (empty string for host execution)"
+      cc:
+        description: "Host C/C++ compiler override (e.g. gcc or clang)"
         required: false
         default: ""
         type: string
@@ -58,13 +53,6 @@ jobs:
   test:
     runs-on: ${{ inputs.os }}
     name: (${{ matrix.std }}, ${{ matrix.compilation_mode }})
-    container:
-      image: ${{ inputs.container_image }}
-      options: --cap-add=SYS_PTRACE
-      credentials:
-        # TODO(b/573304451): Switch to Workload Identity Federation to avoid the need for secrets.
-        username: _json_key
-        password: ${{ secrets.GAR_SERVICE_ACCOUNT }}
     strategy:
       fail-fast: false  # Don't cancel all jobs if one fails.
       matrix:
@@ -97,17 +85,39 @@ jobs:
           bazelisk-cache: true
           external-cache: true
           repository-cache: true
-          google-credentials: ${{ secrets.GAR_SERVICE_ACCOUNT }}
-          bazelrc: common --config=${{ inputs.remote_config }}
 
       - name: Fetch all external dependencies
         run: bazel fetch //...
 
       - name: Run tests
-        run: >
-          bazel test ...
-          --config=${{ inputs.toolchain }}
-          --cxxopt=${{ startsWith(inputs.os, 'windows') && '/std:' || '-std=' }}${{ matrix.std }}
-          --host_cxxopt=${{ startsWith(inputs.os, 'windows') && '/std:' || '-std=' }}${{ matrix.std }}
-          --compilation_mode=${{ matrix.compilation_mode }}
-          ${{ env.EXTRA_BAZEL_ARGS }}
+        env:
+          INPUT_CC: ${{ inputs.cc }}
+          INPUT_OS: ${{ inputs.os }}
+          INPUT_TOOLCHAIN: ${{ inputs.toolchain }}
+          MATRIX_STD: ${{ matrix.std }}
+          MATRIX_COMPILATION_MODE: ${{ matrix.compilation_mode }}
+        run: |
+          if [ -n "$INPUT_CC" ]; then
+            export CC="$INPUT_CC"
+          fi
+          extra_args=()
+          if [ "$INPUT_CC" = "clang" ]; then
+            extra_args+=(
+              --conlyopt=-Wno-unused-command-line-argument
+              --per_file_copt='^absl/container/chunked_queue_test\.cc$@-Wno-deprecated-copy'
+            )
+          fi
+          if [[ "$INPUT_OS" == windows* ]]; then
+            std_flag="/std:${MATRIX_STD}"
+          else
+            std_flag="-std=${MATRIX_STD}"
+          fi
+          bazel test ... \
+            --config="${INPUT_TOOLCHAIN}" \
+            --build_tests_only \
+            --test_summary=terse \
+            --cxxopt="${std_flag}" \
+            --host_cxxopt="${std_flag}" \
+            --compilation_mode="${MATRIX_COMPILATION_MODE}" \
+            "${extra_args[@]}" \
+            ${EXTRA_BAZEL_ARGS:-}
