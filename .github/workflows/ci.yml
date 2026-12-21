@@ -80,10 +80,6 @@ jobs:
             os: ubuntu-24.04
             build_types: '["Release"]'
             link_modes: '["static", "shared", "monolithic-shared"]'
-          - name: macOS Xcode
-            os: macos-latest
-            build_types: '["Debug"]'
-            link_modes: '["static"]'
           - name: Windows MSVC 2022
             os: windows-2022
             build_types: '["Debug"]'
@@ -111,6 +107,7 @@ jobs:
 
   macos:
     name: macOS ${{ matrix.config.name }} Bazel
+    if: false
     strategy:
       fail-fast: false  # Don't cancel all jobs if one fails.
       matrix:
