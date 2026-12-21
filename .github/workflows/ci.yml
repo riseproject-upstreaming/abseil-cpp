@@ -120,10 +120,145 @@ jobs:
       stds: '["c++17"]'
       compilation_modes: '["fastbuild"]'
 
+  riscv64-qemu:
+    name: Linux riscv64 QEMU CMake (${{ matrix.config.name }})
+    runs-on: ubuntu-24.04
+    container: debian:forky
+    strategy:
+      fail-fast: false  # Don't cancel all jobs if one fails.
+      matrix:
+        config:
+          - name: GCC baseline rv64gc
+            compiler: gcc
+            march: rv64gc
+            run_baseline_cpu: true
+          - name: GCC rv64gcv+extensions
+            compiler: gcc
+            march: rv64gcv_zba_zbb_zbc_zbs_zvbc_zvkned
+            run_baseline_cpu: false
+          - name: Clang 21 baseline rv64gc
+            compiler: clang
+            march: rv64gc
+            run_baseline_cpu: true
+          - name: Clang 21 rv64gcv+extensions
+            compiler: clang
+            march: rv64gcv_zba_zbb_zbc_zbs_zvbc_zvkned
+            run_baseline_cpu: false
+    defaults:
+      run:
+        shell: bash
+    env:
+      CMAKE_GENERATOR: Ninja
+      CTEST_OUTPUT_ON_FAILURE: 1
+      CTEST_PARALLEL_LEVEL: 4
+      QEMU_LD_PREFIX: /usr/riscv64-linux-gnu
+      TZDIR: ${{ github.workspace }}/absl/time/internal/cctz/testdata/zoneinfo
+      RISCV_TEST_REGEX: "^(absl_cpu_detect_test|absl_random_internal_randen_hwaes_test|absl_random_internal_randen_test|absl_random_internal_randen_engine_test|absl_crc32c_test|absl_crc_memcpy_test|absl_hashtable_control_bytes_test|absl_raw_hash_set_test|absl_low_level_hash_test|absl_hash_test)(_shard_[0-9]+)?$"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # 7.0.0
+
+      - name: Install riscv64 cross toolchain and QEMU
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates cmake ninja-build g++-riscv64-linux-gnu clang-21 qemu-user
+          qemu-riscv64 --version
+          riscv64-linux-gnu-g++ --version
+          clang++-21 --version
+          riscv64-linux-gnu-readelf -A /usr/riscv64-linux-gnu/lib/libc.so.6 | grep Tag_RISCV_arch || true
+
+      - name: Configure
+        env:
+          MATRIX_COMPILER: ${{ matrix.config.compiler }}
+          MATRIX_MARCH: ${{ matrix.config.march }}
+        run: |
+          source ci/cmake_common.sh
+          if [ "$MATRIX_COMPILER" = "gcc" ]; then
+            cc="riscv64-linux-gnu-gcc"
+            cxx="riscv64-linux-gnu-g++"
+            target_args=()
+            extra_flags="-march=${MATRIX_MARCH} -Werror"
+          else
+            cc="clang-21"
+            cxx="clang++-21"
+            target_args=(
+              -DCMAKE_C_COMPILER_TARGET=riscv64-linux-gnu
+              -DCMAKE_CXX_COMPILER_TARGET=riscv64-linux-gnu
+            )
+            extra_flags="-march=${MATRIX_MARCH} -Werror -Wno-unused-command-line-argument"
+          fi
+          cmake -B build \
+            -DCMAKE_SYSTEM_NAME=Linux \
+            -DCMAKE_SYSTEM_PROCESSOR=riscv64 \
+            -DCMAKE_C_COMPILER="${cc}" \
+            -DCMAKE_CXX_COMPILER="${cxx}" \
+            "${target_args[@]}" \
+            -DCMAKE_C_FLAGS="${extra_flags}" \
+            -DCMAKE_CXX_FLAGS="${extra_flags}" \
+            -DCMAKE_CROSSCOMPILING_EMULATOR=qemu-riscv64 \
+            -DABSL_BUILD_TESTING=ON \
+            -DABSL_GOOGLETEST_DOWNLOAD_URL="${ABSL_GOOGLETEST_DOWNLOAD_URL}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=17 \
+            -DBUILD_SHARED_LIBS=OFF
+
+      - name: Build touched tests
+        run: |
+          cmake --build build --target \
+            absl_cpu_detect_test \
+            absl_random_internal_randen_hwaes_test \
+            absl_random_internal_randen_test \
+            absl_random_internal_randen_engine_test \
+            absl_crc32c_test \
+            absl_crc_memcpy_test \
+            absl_hashtable_control_bytes_test \
+            absl_raw_hash_set_test \
+            absl_low_level_hash_test \
+            absl_hash_test
+
+      - name: Run tests (QEMU all extensions, VLEN 128)
+        env:
+          QEMU_CPU: "rv64,v=true,vlen=128,zba=true,zbb=true,zbc=true,zbs=true,zbkc=true,zvbc=true,zvkned=true"
+        run: |
+          ctest --test-dir build --output-on-failure --no-tests=error -R "${RISCV_TEST_REGEX}"
+          out=$(qemu-riscv64 ./build/bin/absl_random_internal_randen_hwaes_test)
+          printf '%s\n' "$out"
+          grep -q "RandenHwAesTest.Default" <<< "$out"
+
+      - name: Run tests (QEMU all extensions, VLEN 256)
+        env:
+          QEMU_CPU: "rv64,v=true,vlen=256,zba=true,zbb=true,zbc=true,zbs=true,zbkc=true,zvbc=true,zvkned=true"
+        run: |
+          ctest --test-dir build --output-on-failure --no-tests=error -R "${RISCV_TEST_REGEX}"
+          out=$(qemu-riscv64 ./build/bin/absl_random_internal_randen_hwaes_test)
+          printf '%s\n' "$out"
+          grep -q "RandenHwAesTest.Default" <<< "$out"
+
+      - name: Run CRC32C tests (QEMU scalar Zbc/Zbkc without Zvbc)
+        env:
+          QEMU_CPU: ${{ matrix.config.run_baseline_cpu && 'rv64,v=false,zba=false,zbb=false,zbc=true,zbs=false,zbkc=true,zvbc=false,zvkned=false' || 'rv64,v=true,vlen=128,zba=true,zbb=true,zbc=true,zbs=true,zbkc=true,zvbc=false,zvkned=true' }}
+        run: |
+          ctest --test-dir build --output-on-failure --no-tests=error \
+            -R "^(absl_crc32c_test|absl_crc_memcpy_test)(_shard_[0-9]+)?$"
+
+      - name: Run tests (QEMU baseline rv64gc, extensions disabled)
+        if: ${{ matrix.config.run_baseline_cpu }}
+        env:
+          QEMU_CPU: "rv64,v=false,zba=false,zbb=false,zbc=false,zbs=false,zbkc=false,zvbc=false,zvkned=false"
+        run: |
+          ctest --test-dir build --output-on-failure --no-tests=error -R "${RISCV_TEST_REGEX}"
+          out=$(qemu-riscv64 ./build/bin/absl_random_internal_randen_hwaes_test)
+          printf '%s\n' "$out"
+          if grep -q "RandenHwAesTest.Default" <<< "$out"; then
+            echo "ERROR: RandenHwAesTest.Default ran on baseline rv64gc CPU without Zvkned" >&2
+            exit 1
+          fi
+
   # Provide a single predictably-named job for copybara to look for
   all-blocking-tests:
     name: All Blocking Tests
-    needs: [linux, cmake, windows, macos]
+    needs: [linux, cmake, windows, macos, riscv64-qemu]
     runs-on: ubuntu-24.04
     steps:
       - name: Check for cancellations
