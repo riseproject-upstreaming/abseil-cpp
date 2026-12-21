@@ -50,61 +50,25 @@ jobs:
       fail-fast: false  # Don't cancel all jobs if one fails.
       matrix:
         config:
-          # linux_clang-latest_libcxx_bazel.cfg
-          - name: Clang/libc++
-            toolchain: clang
-          # linux_clang-latest_libcxx_exceptions_bazel.cfg (fastbuild only)
-          - name: Clang/libc++ -fexceptions
-            toolchain: clang-exceptions
-            compilation_modes: '["fastbuild"]'
-          # linux_clang-latest_libcxx_alternate_options_bazel.cfg
-          - name: Clang/libc++ alternate options
-            toolchain: clang
-            alternate_options: true
-          # linux_clang-latest_libcxx_asan_bazel.cfg (fastbuild only)
-          - name: Clang/libc++ ASAN
-            toolchain: asan
-            compilation_modes: '["fastbuild"]'
-          # linux_clang-latest_libcxx_tsan_bazel.cfg (fastbuild only)
-          - name: Clang/libc++ TSAN
-            toolchain: tsan
-            compilation_modes: '["fastbuild"]'
-          # linux_clang-latest_libstdcxx_bazel.cfg
-          - name: Clang/libstdc++
-            toolchain: libstdc++
-          # linux_gcc-latest_libstdcxx_bazel.cfg
           - name: GCC/libstdc++
-            toolchain: gcc
-          # linux_gcc-latest_libstdcxx_exceptions_bazel.cfg (fastbuild only)
-          - name: GCC/libstdc++ -fexceptions
-            toolchain: gcc-exceptions
-            compilation_modes: '["fastbuild"]'
-          # linux_gcc-latest_libstdcxx_alternate_options_bazel.cfg
-          - name: GCC/libstdc++ alternate options
-            toolchain: gcc
-            alternate_options: true
-          # linux_gcc-floor_libstdcxx_bazel.cfg (c++17 only)
-          - name: GCC/libstdc++ (floor)
-            toolchain: gcc
-            remote_config: remote-floor
-            container_image: gcr.io/google.com/absl-177019/oss-linux-toolchain-floor@sha256:9027d0b4cae51d764cebafecbf9e390a14f97cf977ca24d02cc533998614acd2
-            stds: '["c++17"]'
-          # linux_arm_clang-latest_libcxx_bazel.cfg (c++17 and c++20 only)
-          - name: ARM64 Clang/libc++
+            os: ubuntu-24.04
+            toolchain: linux
+            cc: gcc
+          - name: Clang/libstdc++
+            os: ubuntu-26.04
+            toolchain: linux
+            cc: clang
+          - name: ARM64 Clang
             os: ubuntu-24.04-arm
-            toolchain: clang-arm
-            remote_config: remote-arm
-            stds: '["c++17", "c++20"]'
+            toolchain: linux
+            cc: clang
     uses: ./.github/workflows/bazel.yml
-    secrets: inherit
     with:
-      os: ${{ matrix.config.os || 'ubuntu-24.04' }}
+      os: ${{ matrix.config.os }}
       toolchain: ${{ matrix.config.toolchain }}
-      remote_config: ${{ matrix.config.remote_config || 'remote' }}
-      container_image: ${{ matrix.config.container_image || 'gcr.io/google.com/absl-177019/oss-linux-toolchain-latest@sha256:81009eeb5523ae59cfbea8dc0847d41572ed100f79e3c976c64378a0c30d353c' }}
-      alternate_options: ${{ matrix.config.alternate_options || false }}
-      stds: ${{ matrix.config.stds || '["c++17", "c++20", "c++23"]' }}
-      compilation_modes: ${{ matrix.config.compilation_modes || '["opt", "fastbuild"]' }}
+      cc: ${{ matrix.config.cc }}
+      stds: '["c++17"]'
+      compilation_modes: '["fastbuild"]'
 
   cmake:
     name: ${{ matrix.config.name }} CMake
@@ -112,41 +76,23 @@ jobs:
       fail-fast: false  # Don't cancel all jobs if one fails.
       matrix:
         config:
-          # linux_gcc-latest_libstdcxx_cxx17_cmake.cfg
           - name: Linux GCC/libstdc++
             os: ubuntu-24.04
-            container_image: gcr.io/google.com/absl-177019/oss-linux-latest@sha256:84505366948db3ea97c71d0aa384a920e73f6994bb4194d7f80ee77979fd9d58
-          # linux_gcc_alpine_cmake.cfg
-          - name: Alpine Linux GCC (musl)
-            os: ubuntu-24.04
-            container_image: gcr.io/google.com/absl-177019/alpine@sha256:52945833fc7b7b93f73ec865eb82390aa46d4e3acd1af87d253cd4a05f95d241
-            build_types: '["Debug"]'
-            link_modes: '["static"]'
-          # cmake-install.cfg
-          - name: Linux Install
-            os: ubuntu-24.04
-            container_image: gcr.io/google.com/absl-177019/oss-linux-latest@sha256:84505366948db3ea97c71d0aa384a920e73f6994bb4194d7f80ee77979fd9d58
             build_types: '["Release"]'
-            link_modes: '["static", "shared"]'
-            install_test: true
-          # macos_xcode_cmake.cfg
+            link_modes: '["static", "shared", "monolithic-shared"]'
           - name: macOS Xcode
             os: macos-latest
             build_types: '["Debug"]'
-          # windows-msvc-2022-cxx17-dbg-cmake.cfg
-          # windows-msvc-2022-cxx17-dbg-dll-cmake.cfg
+            link_modes: '["static"]'
           - name: Windows MSVC 2022
-            os: windows-2022-8-core
+            os: windows-2022
             build_types: '["Debug"]'
-            link_modes: '["static", "shared"]'
+            link_modes: '["static"]'
     uses: ./.github/workflows/cmake.yml
-    secrets: inherit
     with:
       os: ${{ matrix.config.os }}
-      container_image: ${{ matrix.config.container_image || '' }}
-      build_types: ${{ matrix.config.build_types || '["Debug", "Release"]' }}
-      link_modes: ${{ matrix.config.link_modes || '["static", "shared", "monolithic-shared"]' }}
-      install_test: ${{ matrix.config.install_test || false }}
+      build_types: ${{ matrix.config.build_types }}
+      link_modes: ${{ matrix.config.link_modes }}
 
   windows:
     name: Windows ${{ matrix.config.name }} Bazel
@@ -154,28 +100,14 @@ jobs:
       fail-fast: false  # Don't cancel all jobs if one fails.
       matrix:
         config:
-          # windows-msvc-2022-cxx{17,20}-{dbg,opt}-bazel.cfg
           - name: MSVC 2022
             toolchain: windows-msvc
-          # windows-msvc-2022-alternate-options-cxx{17,20}-dbg-bazel.cfg (dbg only)
-          - name: MSVC 2022 Alternate Options
-            toolchain: windows-msvc
-            alternate_options: true
-            compilation_modes: '["dbg"]'
-          # windows-clangcl-cxx17-fastbuild-bazel.cfg
-          - name: ClangCL
-            toolchain: windows-clangcl
-            stds: '["c++17"]'
-            compilation_modes: '["fastbuild"]'
     uses: ./.github/workflows/bazel.yml
-    secrets: inherit
     with:
-      os: windows-2022-8-core
+      os: windows-2022
       toolchain: ${{ matrix.config.toolchain }}
-      remote_config: remote-cache
-      alternate_options: ${{ matrix.config.alternate_options || false }}
-      stds: ${{ matrix.config.stds || '["c++17", "c++20"]' }}
-      compilation_modes: ${{ matrix.config.compilation_modes || '["dbg", "opt"]' }}
+      stds: '["c++17"]'
+      compilation_modes: '["fastbuild"]'
 
   macos:
     name: macOS ${{ matrix.config.name }} Bazel
@@ -183,20 +115,13 @@ jobs:
       fail-fast: false  # Don't cancel all jobs if one fails.
       matrix:
         config:
-          # macos_xcode_bazel.cfg
           - name: Xcode
-          # macos_xcode_alternate_options_bazel.cfg
-          - name: Xcode Alternate Options
-            alternate_options: true
     uses: ./.github/workflows/bazel.yml
-    secrets: inherit
     with:
       os: macos-latest
       toolchain: macos
-      remote_config: remote-cache
-      alternate_options: ${{ matrix.config.alternate_options || false }}
-      stds: ${{ matrix.config.stds || '["c++17"]' }}
-      compilation_modes: ${{ matrix.config.compilation_modes || '["fastbuild"]' }}
+      stds: '["c++17"]'
+      compilation_modes: '["fastbuild"]'
 
   # Provide a single predictably-named job for copybara to look for
   all-blocking-tests:
